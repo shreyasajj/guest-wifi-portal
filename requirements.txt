@@ -5,11 +5,11 @@ sqlmodel==0.0.50
 SQLAlchemy==2.1.9
 pydantic==2.14.4
 pydantic-settings==2.16.3
-httpx==0.28.1
+httpx==0.29.0
 vobject==0.9.9
-phonenumbers==9.0.43
+phonenumbers==9.0.44
 Jinja2==3.1.6
 python-multipart==0.0.34
 itsdangerous==2.2.0
 argon2-cffi==25.1.0
-Authlib==1.9.9
+Authlib==1.9.10
