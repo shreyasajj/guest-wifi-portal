@@ -4,9 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>{% block title %}{{ site_name }} Guest Admin{% endblock %}</title>
-<link rel="stylesheet" href="{{ url_for('static', path='portal.css') }}">
-<script src="{{ url_for('static', path='htmx.min.js') }}" defer></script>
-<script src="{{ url_for('static', path='htmx-sse.js') }}" defer></script>
+<link rel="stylesheet" href="{{ url_for('static', path='portal.css').path }}">
+<script src="{{ url_for('static', path='htmx.min.js').path }}" defer></script>
+<script src="{{ url_for('static', path='htmx-sse.js').path }}" defer></script>
 </head>
 <body class="admin" hx-ext="sse" sse-connect="/admin/events" hx-headers='{"X-CSRF-Token": "{{ csrf_token(request) }}"}'>
 <div class="scene">{{ admin_scene|safe }}</div>

@@ -244,6 +244,8 @@ The portal needs each guest's real IP to find their MAC in the ARP table. Guest-
 
 This keeps TLS, certificates and hostnames in one place (your proxy), and it doesn't require putting a container on the guest VLAN. If you ever drop the proxy, leave `TRUSTED_PROXIES` empty. The portal then uses the socket address directly, which works as long as nothing NATs between the VLANs.
 
+Static asset URLs use same-origin paths, so fonts, stylesheets and scripts load over HTTPS when TLS terminates at Traefik or another reverse proxy, even though the proxy connects to the app over HTTP. Keep the existing Content Security Policy; no extra HTTP origins need to be allowed.
+
 Use **two hostnames**:
 
 | Hostname | Who | Proxy to |
