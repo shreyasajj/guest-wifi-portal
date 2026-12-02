@@ -44,11 +44,10 @@ a{color:var(--accent)}
 .scene-svg .moon{fill:var(--moon)}.scene-svg .stars{fill:var(--star)}.scene-svg .trees{fill:var(--tree)}
 
 /* ---------- guest shell ---------- */
-.guest{min-height:100vh;min-height:100dvh;position:relative;z-index:1;display:grid;grid-template-rows:auto 1fr auto;
+.guest{min-height:100vh;min-height:100dvh;position:relative;z-index:1;display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:auto 1fr auto;
   padding:max(20px,env(safe-area-inset-top)) max(16px,env(safe-area-inset-right)) max(20px,env(safe-area-inset-bottom)) max(16px,env(safe-area-inset-left))}
 .brand{color:var(--ink-on-scene);font-weight:700;letter-spacing:.3em;text-transform:uppercase;font-size:.75rem}
-.guest main{display:grid;align-items:end;justify-items:center;padding-block:24px}
-@media (min-width:760px){.guest main{align-items:center;justify-items:end;padding-right:6vw}}
+.guest main{display:grid;place-items:center;min-width:0;padding-block:24px}
 .guest footer{color:var(--ink-on-scene);opacity:.75;font-size:.75rem;text-align:center}
 
 .card{position:relative;width:min(100%,400px);background:var(--glass);border:1px solid var(--glass-line);border-radius:24px;
