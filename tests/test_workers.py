@@ -1,9 +1,10 @@
 from datetime import timedelta
 
+import pytest
 from sqlmodel import select
 
 from app.models import Device, Event, Person, UnidentifiedDevice, utcnow
-from app.opnsense import ArpEntry, CPSession, Lease
+from app.opnsense import ArpEntry, CPSession, Lease, OPNsenseError
 from app.workers import apply_presence, collect_sightings, plan_reconcile, run_mac_expiry, run_reconcile
 
 A, B, C, D = (f"aa:bb:cc:00:00:0{i}" for i in range(1, 5))
@@ -39,10 +40,10 @@ def test_plan_reconcile_readd_mode():
     assert plan.readd == {B} and plan.revoke == set()
 
 
-def test_plan_reconcile_holds_when_every_mac_vanishes():
+def test_plan_reconcile_removes_all_missing_macs():
     plan = plan_reconcile({"zone": set()}, [], [dev(A), dev(B), dev(C, revoked=True)])
-    assert plan.revoke == set() and plan.held == {A, B}
-    # a single registered device can still be removed
+    assert plan.revoke == {A, B}
+    # A single registered device is removed the same way.
     assert plan_reconcile({"zone": set()}, [], [dev(A)]).revoke == {A}
 
 
@@ -79,7 +80,7 @@ def person(session, uid="u1", name="Maya", **kw):
     return p
 
 
-async def test_removed_mac_revokes_device_and_keeps_person_with_other_devices(services, session, opn):
+async def test_removed_mac_deletes_device_and_keeps_person_with_other_devices(services, session, opn):
     person(session)
     session.add(dev(A, person_uid="u1", type="phone"))
     session.add(dev(B, person_uid="u1"))
@@ -90,8 +91,8 @@ async def test_removed_mac_revokes_device_and_keeps_person_with_other_devices(se
     assert plan.revoke == {A} and plan.readd == set()
     assert opn.allowed == [B]  # not put back
     session.expire_all()
-    a = session.exec(select(Device).where(Device.mac == A)).one()
-    assert a.revoked and a.revoke_reason == "removed from OPNsense allowed MACs"
+    assert session.exec(select(Device).where(Device.mac == A)).first() is None
+    assert session.exec(select(Device).where(Device.mac == B)).one().revoked is False
     assert session.get(Person, "u1") is not None  # still has B
     assert session.exec(select(Event).where(Event.type == "device_revoked")).first()
 
@@ -132,19 +133,114 @@ async def test_blocked_person_is_never_removed(services, session, opn):
     assert session.exec(select(Device).where(Device.mac == A)).one().revoked
 
 
-async def test_every_mac_vanishing_revokes_nothing(services, session, opn):
+async def test_clearing_allowed_macs_deletes_all_devices_and_their_people(services, session, opn):
     person(session)
     session.add(dev(A, person_uid="u1"))
     session.add(dev(B, person_uid="u1"))
     session.commit()
     opn.allowed = []
     plan = await run_reconcile(services)
-    assert plan.held == {A, B}
+    assert plan.revoke == {A, B}
     session.expire_all()
-    assert not any(d.revoked for d in session.exec(select(Device)).all())
-    from app.models import AuditLog
-    entry = session.exec(select(AuditLog).where(AuditLog.action == "reconciler_all_missing")).one()
-    assert entry.needs_review
+    assert session.exec(select(Device)).all() == []
+    assert session.get(Person, "u1") is None
+    assert session.exec(select(Event).where(Event.type == "person_removed")).one()
+
+
+async def test_removing_only_registered_device_deletes_person_and_disconnects(services, session, opn):
+    person(session)
+    session.add(dev(A, person_uid="u1"))
+    session.commit()
+    opn.allowed = []
+    opn.sessions = [{"sessionId": "s-a", "macAddress": A, "ipAddress": "10.0.20.1", "userName": ""}]
+    await run_reconcile(services)
+    session.expire_all()
+    assert session.exec(select(Device)).all() == []
+    assert session.exec(select(Person)).all() == []
+    assert opn.sessions == [] and opn.allowed == []
+    removed = session.exec(select(Event).where(Event.type == "device_revoked")).one().as_dict()["data"]
+    assert removed["mac"] == A and removed["deleted"] is True
+    await run_reconcile(services)
+    assert session.exec(select(UnidentifiedDevice)).all() == []
+    assert len(session.exec(select(Event).where(Event.type == "device_revoked")).all()) == 1
+
+
+async def test_removed_phone_sets_person_away_while_retaining_other_device(services, session, opn):
+    person(session, home=True)
+    session.add(dev(A, person_uid="u1", type="phone", online=True))
+    session.add(dev(B, person_uid="u1"))
+    session.commit()
+    opn.allowed = [B]
+    await run_reconcile(services)
+    session.expire_all()
+    assert session.get(Person, "u1").home is False
+    assert [d.mac for d in session.exec(select(Device)).all()] == [B]
+    assert session.exec(select(Event).where(Event.type == "person_away")).one()
+
+
+async def test_legacy_removed_device_records_are_deleted(services, session, opn):
+    person(session)
+    session.add(dev(A, person_uid="u1", revoked=True, revoke_reason="removed from OPNsense allowed MACs"))
+    session.add(dev(B, person_uid="u1"))
+    session.add(dev(C, person_uid="u1", revoked=True, revoke_reason="revoked"))
+    session.commit()
+    opn.allowed = [B]
+    await run_reconcile(services)
+    session.expire_all()
+    assert {d.mac for d in session.exec(select(Device)).all()} == {B, C}
+    assert session.get(Person, "u1") is not None
+
+
+@pytest.mark.parametrize("use_zone,use_alias", [(True, True), (False, True)])
+async def test_removed_mac_cleans_remaining_access_sources(services, session, opn, use_zone, use_alias):
+    services.access.use_zone = use_zone
+    services.access.use_alias = use_alias
+    person(session)
+    session.add(dev(A, person_uid="u1"))
+    session.commit()
+    opn.allowed = [A] if use_zone else []
+    opn.alias = []  # MAC was removed from the alias, but may still be allowed in the zone.
+    await run_reconcile(services)
+    session.expire_all()
+    assert session.exec(select(Device)).all() == []
+    assert session.get(Person, "u1") is None
+    assert opn.allowed == [] and opn.alias == []
+
+
+async def test_failed_opnsense_read_does_not_delete_devices(services, session, opn):
+    person(session)
+    session.add(dev(A, person_uid="u1"))
+    session.commit()
+    opn.fail_next = 502
+    with pytest.raises(OPNsenseError):
+        await run_reconcile(services)
+    session.expire_all()
+    assert session.exec(select(Device)).one().mac == A
+    assert session.get(Person, "u1") is not None
+
+
+async def test_failed_disconnect_keeps_device_until_retry(services, session, opn, monkeypatch):
+    person(session)
+    session.add(dev(A, person_uid="u1"))
+    session.commit()
+    opn.allowed = []
+    opn.sessions = [{"sessionId": "s-a", "macAddress": A, "ipAddress": "10.0.20.1", "userName": ""}]
+    original = services.opn.disconnect_session
+
+    async def fail(*args):
+        raise OPNsenseError("Session disconnect failed")
+
+    monkeypatch.setattr(services.opn, "disconnect_session", fail)
+    with pytest.raises(OPNsenseError):
+        await run_reconcile(services)
+    session.expire_all()
+    assert session.exec(select(Device)).one().revoked is False
+    assert session.get(Person, "u1") is not None
+    monkeypatch.setattr(services.opn, "disconnect_session", original)
+    await run_reconcile(services)
+    session.expire_all()
+    assert session.exec(select(Device)).all() == []
+    assert session.get(Person, "u1") is None
 
 
 # -------------------------------------------------------------- presence

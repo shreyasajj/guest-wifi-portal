@@ -24,13 +24,21 @@ class Services:
 
     async def aclose(self) -> None:
         await self.opn.aclose()
+        if self.access.blocked_client:
+            await self.access.blocked_client.aclose()
         await self.carddav.aclose()
 
 
 def build_services(st: Settings, *, opn_transport=None, carddav_transport=None) -> Services:
+    if st.opnsense_blocked_alias_name and st.opnsense_blocked_alias_name == st.opnsense_alias_name:
+        raise ValueError("The blocked MAC alias must differ from the authorized MAC alias")
     opn = OPNsenseClient(st.opnsense_url, st.opnsense_key, st.opnsense_secret, verify=st.opnsense_verify,
                          zone_id=st.opnsense_zone_id, alias_name=st.opnsense_alias_name, transport=opn_transport)
-    access = AccessController(opn, use_zone=st.uses_zone, use_alias=st.uses_alias)
+    blocked_client = None
+    if st.opnsense_blocked_alias_name:
+        blocked_client = OPNsenseClient(st.opnsense_url, st.opnsense_key, st.opnsense_secret, verify=st.opnsense_verify,
+                                       alias_name=st.opnsense_blocked_alias_name, transport=opn_transport)
+    access = AccessController(opn, use_zone=st.uses_zone, use_alias=st.uses_alias, blocked_client=blocked_client)
     carddav = CardDAVClient(st.carddav_url, st.carddav_user, st.carddav_password, region=st.phone_default_region,
                             verify=st.carddav_verify_tls, cache_seconds=st.contact_cache_seconds,
                             min_refresh_seconds=st.contact_min_refresh_seconds, transport=carddav_transport)

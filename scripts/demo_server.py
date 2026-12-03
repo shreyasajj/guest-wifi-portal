@@ -36,6 +36,7 @@ st = Settings(
     _env_file=None, site_name="HomeNet", secret_key="demo", database_url=f"sqlite:///{DB}",
     session_cookie_secure=False, workers_enabled=False,
     opnsense_url="https://opn.demo", opnsense_key="k", opnsense_secret="s", access_mode="both",
+    opnsense_blocked_alias_name="GUEST_BLOCKED_MACS",
     guest_interfaces="vlan0.20", dhcp_backend="none",
     carddav_url=f"https://cloud.demo{BOOK}", carddav_user="me", carddav_password="pw",
     contact_min_refresh_seconds=0, phone_default_region="US",

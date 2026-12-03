@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 
 import pytest
+from argon2 import PasswordHasher
 from fastapi.testclient import TestClient
 
 from app.config import Settings
@@ -86,3 +87,15 @@ def ha(app):
 
 def csrf(html: str) -> str:
     return re.search(r'name="csrf_token" value="([^"]+)"', html).group(1)
+
+
+@pytest.fixture
+def admin_client(app, settings):
+    settings.admin_password_hash = PasswordHasher().hash("admin-test-password")
+    with TestClient(app, client=(ADMIN_IP, 1)) as client:
+        page = client.get("/admin/login")
+        result = client.post("/admin/login", data={
+            "username": settings.admin_username, "password": "admin-test-password", "csrf_token": csrf(page.text),
+        })
+        assert result.status_code == 200 and result.url.path == "/admin"
+        yield client

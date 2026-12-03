@@ -181,7 +181,7 @@ Rule 2 makes the reverse proxy reachable, but only on 443. Rule 5 blocks every o
    | **Services: DHCP: Kea(v4)** | `DHCP_BACKEND=kea` |
    | **Services: Dnsmasq DNS/DHCP: Settings** | `DHCP_BACKEND=dnsmasq` |
    | **Services: ISC DHCPv4: Leases** | `DHCP_BACKEND=isc` |
-   | **Firewall: Alias: Edit** | `ACCESS_MODE=alias` or `both` |
+   | **Firewall: Alias: Edit** | `ACCESS_MODE=alias` or `both`, or a configured blocked-MAC alias |
 2. **System > Access > Users**: create the user `guest-portal` with a random password and the group above. Under **API keys**, click **+** and save the downloaded `key`/`secret` as `OPNSENSE_KEY`/`OPNSENSE_SECRET`.
 3. If the portal logs `HTTP 403 Forbidden` for an endpoint, the API user is missing the privilege for it. Find the endpoint in the table above or the [endpoint table](#opnsense-api-endpoints-used) and add the matching privilege. The OPNsense log (**System > Log Files > General**) names the refused URL and user.
 
@@ -398,24 +398,36 @@ Changes to `docker-compose.yml` itself aren't picked up by the timer. After edit
 | Worker | Interval | What it does |
 |---|---|---|
 | Presence | `PRESENCE_POLL_SECONDS` (30 s) | ARP on the guest interface plus recently renewed DHCP leases. A device is online immediately and offline after `AWAY_GRACE_SECONDS` (5 min). A person is home while their phone is online. |
-| Reconciler | `RECONCILE_SECONDS` (60 s) | Revokes registered devices whose MAC you removed from OPNsense (see below), removes revoked ones, disconnects sessions of revoked devices, and lists unknown MACs/sessions as **Unidentified**. |
+| Reconciler | `RECONCILE_SECONDS` (60 s) | Deletes registered devices whose MAC you removed from OPNsense (see below), removes revoked ones, disconnects sessions of revoked devices, and lists unknown MACs/sessions as **Unidentified**. |
 | Approval expiry | 5 s | Marks pending requests past `expires_at` as expired. The guest sees "Couldn't connect, try again later." |
 | Housekeeping | 1 h | Prunes old events. If `MAC_EXPIRY_DAYS` is above 0, also revokes devices not seen for that many days (off by default). |
 
-**Removing a MAC in OPNsense revokes the device.** If you delete a registered device's MAC from the zone's **Allowed MAC addresses** (or from `GUEST_AUTH_MACS`), the next reconciler run (within `RECONCILE_SECONDS`) revokes that device, the same as **Revoke** in the admin page. When a person has no devices left, they're removed from **People** (and from Home Assistant). The audit log keeps the history, and if they sign in again they're added back from CardDAV.
+**Removing a MAC in OPNsense deletes the device from the portal.** If you delete a registered device's MAC from the zone's **Allowed MAC addresses** (or from `GUEST_AUTH_MACS`), the next reconciler run (within `RECONCILE_SECONDS`, 60 seconds by default) disconnects its sessions, removes any remaining access in the other configured source, and deletes its local device record. The person stays while they have another active device; deleting their last device also removes their portal person record (and their Home Assistant presence entry). Their Nextcloud contact is unchanged. Clearing the whole allowed-MAC list applies the same cleanup to every removed device. A failed OPNsense API read stops reconciliation and is recorded under **Errors**; it is not treated as an empty list. The audit log keeps the history, and signing in again recreates the device and person from CardDAV.
 
-- **Blocked people are never removed.** **Revoke person** keeps them, so the block still stops them signing in again.
+- **Blocked people, blocked devices, and their ownership records are kept.** Removing a blocked MAC from OPNsense is the expected result of the block, so the reconciler neither deletes these records nor puts the MAC back in an allowed list. Removing a person's other devices also preserves any blocked device and its person record.
 
-**Blocking a person blocks all their devices.** **Revoke person** revokes every device they have, removes the MACs from OPNsense and disconnects their sessions. Until you unblock them:
+**Block person** applies to every device they have and denies future portal authorization for that person. **Block device** applies to one MAC only and cannot be bypassed by signing in with another person's details. Both remove MACs from the authorized OPNsense lists and disconnect captive portal sessions. Until you unblock them:
 
 - They can't sign in, from any device.
 - None of their devices can get back on, even with someone else's phone number and birthday. The login page shows the usual generic message and never opens an approval request, so you don't get notified.
 - An admin can't adopt one of their MACs for someone else. The admin page tells you who it belongs to.
 - If one of their MACs is added back by hand in OPNsense, the reconciler removes it again.
 
-**Unblock** lifts all of this. Their devices stay revoked until they sign in again.
-- **Safety net:** if *every* registered MAC disappears at once (more than one device), the reconciler assumes the zone was reset or restored and does nothing. It adds an audit log entry marked for review. Revoke devices from the admin page instead if you really mean to remove everyone.
+**Unblock person** leaves any independent **Block device** decision in place. **Unblock device** does not override a blocked owner. Unblocking permits a new sign-in; it does not automatically restore access. Blocked people/devices remain visible as **Blocked** in the portal, but are excluded from Home Assistant snapshots and presence counts, so the existing integration removes their live tracking entities. Block/unblock decisions are saved before OPNsense calls and retained through failures; the reconciler retries enforcement. Existing databases gain the device-block flag automatically at startup.
 - Set `MISSING_MAC_ACTION=readd` for the old behaviour, where OPNsense is treated as out of sync and missing MACs are put back.
+
+### Internet blocking when guests have internet before sign-in
+
+Removing an authorized MAC alone does **not** cut internet in the recommended `alias`/`both` setup: the guest internet allow rule still matches. Configure the deny path once:
+
+1. In **Firewall > Aliases**, create an empty **MAC address** alias named `GUEST_BLOCKED_MACS`. Use a dedicated alias; the portal manages its entire contents.
+2. On **Firewall > Rules > GUEST**, add a **Block** rule for **IPv4+IPv6**, any protocol, source `GUEST_BLOCKED_MACS`, destination **any**. Place it below the DNS and portal-access passes, but above every extra-access and internet allow rule. Apply the rule. Blocked guests can still reach DNS and this portal, but not the internet through those later rules.
+3. Set `OPNSENSE_BLOCKED_ALIAS_NAME=GUEST_BLOCKED_MACS` in `.env` and recreate the container. This alias must differ from `OPNSENSE_ALIAS_NAME`.
+4. Grant the portal API user access to alias editing/reconfiguration, `diagnostics/interface/get_arp`, `diagnostics/interface/get_ndp`, and `diagnostics/firewall/kill_states`.
+
+The portal adds restricted devices to the deny alias, removes their authorized access, and clears firewall states for their current IPv4/IPv6 neighbor addresses. Reconciliation repairs a deny alias cleared by hand and removes blocked MACs re-added to an allowed list. If the deny alias is unconfigured in `alias`/`both` mode, the admin UI shows a setup banner and block requests report that network enforcement is incomplete; the local block is still retained. In a classic enforced captive portal (`ACCESS_MODE=zone`), removing allowed MACs and disconnecting sessions denies internet without this extra alias.
+
+MAC aliases are resolved through neighbor tables, and existing states matter when changing rules; see the [OPNsense alias documentation](https://docs.opnsense.org/manual/aliases.html) and the [documented diagnostics API](https://docs.opnsense.org/development/api/core/diagnostics.html). This is a block on known device MACs. A device on an internet-before-sign-in network cannot be associated with a person until it identifies itself; use an enforced captive portal if every unknown/new MAC must be denied internet until sign-in. Blocked devices can still appear in OPNsense ARP/DHCP discovery while connected to Wi-Fi; they are removed from the authorized lists and active captive portal sessions.
 
 **ARP caveat:** FreeBSD keeps ARP entries for up to 20 minutes, so a phone that just left can still look present for a while. The grace period hides short sleeps but not that. If you need tighter presence, the **UniFi controller's client list** is the most accurate source: APs report association and disassociation within seconds. Options:
 
@@ -515,6 +527,8 @@ Zone and alias writes are read-modify-write under a lock, so concurrent sign-ins
 
 ---
 
+Internet-block enforcement also uses `GET /api/diagnostics/interface/get_ndp` to find IPv6 neighbors and `POST /api/diagnostics/firewall/kill_states` with `{"filter": "<exact IP>"}` to terminate their existing connections. These paths and the request field were checked against the [OPNsense API reference](https://docs.opnsense.org/development/api/core/diagnostics.html) and its [controller source](https://github.com/opnsense/core/blob/master/src/opnsense/mvc/app/controllers/OPNsense/Diagnostics/Api/FirewallController.php).
+
 ## Portal API
 
 Bearer-token auth (`API_TOKENS`), only from `ADMIN_ALLOWED_NETWORKS`.
@@ -522,17 +536,18 @@ Bearer-token auth (`API_TOKENS`), only from `ADMIN_ALLOWED_NETWORKS`.
 | Method | Path | |
 |---|---|---|
 | GET | `/api/status` | counts |
-| GET | `/api/snapshot` | status, people, devices, unidentified and pending approvals in one call |
+| GET | `/api/snapshot` | live status, people and devices (blocked entries omitted), unidentified and pending approvals |
 | GET | `/api/people`, `/api/devices`, `/api/unidentified`, `/api/approvals?status=pending`, `/api/audit` | lists |
 | POST | `/api/approvals/{id}/approve` | body `{"save_birthday": true, "contact_uid": "optional"}`; `409` if already resolved |
 | POST | `/api/approvals/{id}/deny` | |
-| POST | `/api/devices/{id-or-mac}/revoke` | |
-| POST | `/api/people/{uid}/revoke`, `/api/people/{uid}/unblock` | |
+| POST | `/api/devices/{id-or-mac}/revoke` | remove current authorization; guest can sign in again |
+| POST | `/api/devices/{id-or-mac}/block`, `/api/devices/{id-or-mac}/unblock` | persistent device block / lift device-specific block |
+| POST | `/api/people/{uid}/block`, `/api/people/{uid}/unblock` | persistent person block / lift person block; `/revoke` remains an alias for `/block` |
 | GET | `/api/events` | Server-Sent Events. Send `Last-Event-ID` (or `?since=`) to replay missed events. |
 
 Event types: `approval_requested`, `approval_resolved`, `new_device`, `device_online`, `device_offline`, `device_updated`, `device_revoked`, `person_home`, `person_away`, `person_revoked`, `person_unblocked`, `person_removed`, `unidentified_device`.
 
-Guest side (no auth): `/`, `/login`, `/waiting`, `/waiting/status`, `/device`, `/failed`, `/captive-portal` (RFC 8908), `/healthz`.
+Guest side (no auth): `/`, `/login`, `/waiting`, `/waiting/status`, `/device`, `/failed`, `/error`, `/captive-portal` (RFC 8908), `/healthz`.
 
 ---
 
@@ -543,6 +558,18 @@ Guest side (no auth): `/`, `/login`, `/waiting`, `/waiting/status`, `/device`, `
 - **Approvals.** No caps and no lockout after a denial. A 20-second cooldown per MAC applies between requests (`APPROVAL_COOLDOWN_SECONDS`). A repeat submission while a request is pending reuses it, so you get one notification. The first decision wins: the state change is an atomic `UPDATE ... WHERE status='pending'`.
 - **Generic messages.** Guests never learn whether the phone or the birthday was wrong, or whether a person is blocked.
 - **Other protections:** CSRF tokens on every form and htmx request, a strict CSP (`script-src 'self'`), `X-Frame-Options: DENY`, and argon2 admin password hashes. Every attempt, decision, revocation, adoption and CardDAV write goes to the audit log. Entries that need a human check (for example a Home Assistant approval that matched several contacts) are flagged **review**.
+
+---
+
+## Error pages and troubleshooting
+
+Operational failures show guests a dedicated error page with a **Try again** button and an error reference. Guests never see backend exceptions. Incorrect sign-in details and rate limits keep their normal messages, and a backend outage does not count as a wrong phone/birthday attempt.
+
+In the admin UI, open **Errors** (`/admin/errors`) and search for the guest's reference. Each entry shows the time, operation, failed step, backend request when available, and error reason. For example, a failure can identify **Grant network access in OPNsense** and the exact OPNsense API request that failed. More details show the exception type, route, and client IP. The overview displays the five latest errors and refreshes every 15 seconds.
+
+Errors also cover background workers, admin device actions, API revocations, and failures saving an approved birthday to Nextcloud. A recoverable fallback (such as using a stored contact while Nextcloud is unavailable) is recorded without interrupting the guest. Error records use the existing database audit log and appear under **Needs review**, so no database migration is needed. Configured secrets are redacted, SQL parameters are excluded, and exception messages stay out of container logs.
+
+If the database itself cannot save the diagnostic, the guest still sees an error page; the container log reports the reference and exception type. Failures that occur before a request reaches the portal, such as a Traefik outage, cannot be recorded by the app.
 
 ---
 

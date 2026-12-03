@@ -6,12 +6,13 @@ import logging
 import time
 import xml.etree.ElementTree as ET
 from datetime import date
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlsplit
 
 import httpx
 import vobject
 
 from .matching import Contact, normalize_phone
+from .diagnostics import set_backend
 
 log = logging.getLogger(__name__)
 
@@ -103,6 +104,7 @@ class CardDAVClient:
         await self._http.aclose()
 
     async def _request(self, method: str, url: str, **kw) -> httpx.Response:
+        set_backend(f"Nextcloud {method} {urlsplit(url).path}")
         try:
             return await self._http.request(method, url, **kw)
         except httpx.HTTPError as exc:

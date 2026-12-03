@@ -1,0 +1,275 @@
+"""A block revokes access and presence while retaining the local deny decision."""
+import sqlite3
+
+import pytest
+from sqlmodel import Session, select
+
+from app.db import init_engine
+from app.devices import DeviceBlocked
+from app.matching import Contact
+from app.models import Device, DeviceType, Person
+from app.opnsense import OPNsenseClient, OPNsenseError
+from app.services import build_services
+from app.views import devices_view, people_view, status_view
+from app.workers import Sighting, apply_presence, run_reconcile
+
+from .conftest import GUEST_MAC, csrf
+from .test_flow import login
+
+A, B = GUEST_MAC, "aa:bb:cc:00:00:02"
+MAYA = Contact("u1", "Maya Chen", ["+14155550142"], [])
+SAM = Contact("u2", "Sam Rivera", ["+14155550199"], [])
+
+
+@pytest.fixture
+def blocking(services, opn):
+    services.settings.opnsense_blocked_alias_name = "GUEST_BLOCKED_MACS"
+    services.access.blocked_client = OPNsenseClient("https://opn.test", "k", "s", alias_name="GUEST_BLOCKED_MACS",
+                                                  transport=opn.transport())
+    return services
+
+
+async def register(services, session, mac=A, kind=DeviceType.phone, contact=MAYA):
+    result = await services.devices.register(session, contact=contact, mac=mac, ip="10.0.20.50", device_type=kind,
+                                             nickname=None, user_agent=None)
+    return result.device
+
+
+@pytest.mark.parametrize("missing_action", ["revoke", "readd"])
+async def test_blocked_device_survives_absence_from_opnsense(blocking, session, opn, missing_action):
+    blocking.settings.missing_mac_action = missing_action
+    device = await register(blocking, session)
+    await blocking.devices.block_device(session, device, actor="admin")
+    assert opn.allowed == [] and opn.blocked_alias == [A]
+    for _ in range(2):
+        await run_reconcile(blocking)
+    session.expire_all()
+    assert session.get(Device, device.id).blocked
+    assert session.get(Person, "u1") is not None
+    assert devices_view(session, include_revoked=False) == []
+    assert people_view(session, include_blocked=False) == []
+    assert status_view(session)["devices_online"] == 0
+    assert status_view(session)["guests_home"] == 0
+    assert opn.allowed == []
+
+
+async def test_blocking_one_device_keeps_other_device_usable(blocking, session, opn):
+    device = await register(blocking, session)
+    other = await register(blocking, session, B, DeviceType.other)
+    await blocking.devices.block_device(session, device, actor="admin")
+    await run_reconcile(blocking)
+    session.expire_all()
+    assert opn.allowed == [B] and not session.get(Device, other.id).revoked
+    assert [d["mac"] for d in devices_view(session, include_revoked=False)] == [B]
+    assert [d["mac"] for d in people_view(session, include_blocked=False)[0]["devices"]] == [B]
+    # Removing the last usable device must not delete the retained blocked one or its owner.
+    opn.allowed = []
+    await run_reconcile(blocking)
+    session.expire_all()
+    assert session.exec(select(Device)).one().mac == A
+    assert session.get(Person, "u1") is not None
+
+
+async def test_person_block_hides_all_devices_and_keeps_records(blocking, session, opn):
+    await register(blocking, session)
+    await register(blocking, session, B, DeviceType.other)
+    person = session.get(Person, "u1")
+    await blocking.devices.revoke_person(session, person, actor="admin")
+    await run_reconcile(blocking)
+    session.expire_all()
+    assert session.get(Person, "u1").blocked
+    assert len(session.exec(select(Device)).all()) == 2
+    assert opn.allowed == [] and set(opn.blocked_alias) == {A, B}
+    assert people_view(session, include_blocked=False) == []
+    assert devices_view(session, include_revoked=False) == []
+
+
+async def test_person_unblock_preserves_independent_device_block(blocking, session, opn):
+    device = await register(blocking, session)
+    await register(blocking, session, B, DeviceType.other)
+    await blocking.devices.block_device(session, device, actor="admin")
+    person = session.get(Person, "u1")
+    await blocking.devices.revoke_person(session, person, actor="admin")
+    await blocking.devices.unblock_person(session, person, actor="admin")
+    assert not person.blocked and device.blocked
+    assert opn.blocked_alias == [A] and opn.allowed == []
+    with pytest.raises(DeviceBlocked):
+        await register(blocking, session, A, contact=SAM)
+    await register(blocking, session, B, DeviceType.other)
+    assert opn.allowed == [B]
+
+
+async def test_unblocking_device_does_not_override_person_block(blocking, session, opn):
+    device = await register(blocking, session)
+    await blocking.devices.block_device(session, device, actor="admin")
+    await blocking.devices.revoke_person(session, session.get(Person, "u1"), actor="admin")
+    await blocking.devices.unblock_device(session, device, actor="admin")
+    assert not device.blocked and session.get(Person, "u1").blocked
+    assert opn.blocked_alias == [A] and opn.allowed == []
+    with pytest.raises(DeviceBlocked):
+        await register(blocking, session)
+
+
+async def test_enforcement_failure_retains_block_and_retries(blocking, session, opn, monkeypatch):
+    device = await register(blocking, session)
+    original = blocking.access.remove
+
+    async def unavailable(*args):
+        raise OPNsenseError("network unavailable")
+
+    monkeypatch.setattr(blocking.access, "remove", unavailable)
+    with pytest.raises(OPNsenseError):
+        await blocking.devices.block_device(session, device, actor="admin")
+    session.expire_all()
+    assert session.get(Device, device.id).blocked
+    assert people_view(session, include_blocked=False) == []
+    monkeypatch.setattr(blocking.access, "remove", original)
+    await run_reconcile(blocking)
+    assert opn.allowed == [] and opn.blocked_alias == [A]
+    assert session.get(Device, device.id) is not None
+
+
+async def test_blocks_are_reenforced_if_manually_changed_in_opnsense(blocking, session, opn):
+    device = await register(blocking, session)
+    await blocking.devices.block_device(session, device, actor="admin")
+    opn.blocked_alias = []
+    opn.allowed = [A]
+    opn.sessions = [{"sessionId": "s-a", "macAddress": A, "ipAddress": "10.0.20.50", "userName": ""}]
+    await run_reconcile(blocking)
+    assert opn.allowed == [] and opn.sessions == [] and opn.blocked_alias == [A]
+    assert session.get(Device, device.id).blocked
+
+
+async def test_block_clears_only_target_ipv4_and_ipv6_states(blocking, session, opn):
+    device = await register(blocking, session)
+    opn.add_arp("10.0.20.50", A)
+    opn.add_arp("10.0.20.51", B)
+    opn.ndp = [{"mac": A, "ip": "2001:db8::50", "intf": "vlan0.20"},
+               {"mac": B, "ip": "2001:db8::51", "intf": "vlan0.20"}]
+    await blocking.devices.block_device(session, device, actor="admin")
+    assert set(opn.killed_states) == {"10.0.20.50", "2001:db8::50"}
+
+
+def test_blocked_device_cannot_sign_in_with_other_person(guest, dav, ha, session):
+    dav.add("u1", "Maya", ["+14155550142"], "1991-04-12")
+    login(guest)
+    guest.post("/device", data={"device_type": "phone", "csrf_token": csrf(guest.get("/device").text)})
+    assert ha.post(f"/api/devices/{A}/block").status_code == 200
+    dav.add("u2", "Sam", ["+14155550199"], "1990-02-03")
+    response = login(guest, phone="4155550199", birthday="1990-02-03")
+    assert response.status_code == 401 and "verify those details" in response.text
+    assert session.exec(select(Device)).one().person_uid == "u1"
+    assert ha.get("/api/snapshot").json()["devices"] == []
+    assert ha.get("/api/snapshot").json()["people"] == []
+    assert ha.get("/api/people?include_blocked=true").json()[0]["devices"][0]["blocked"]
+    assert ha.post(f"/api/devices/{A}/unblock").status_code == 200
+    assert login(guest).headers["location"] == "/device"
+
+
+def test_admin_can_block_and_unblock_device_without_deleting_it(guest, dav, admin_client, session, opn):
+    dav.add("u1", "Maya", ["+14155550142"], "1991-04-12")
+    login(guest)
+    guest.post("/device", data={"device_type": "phone", "csrf_token": csrf(guest.get("/device").text)})
+    device = session.exec(select(Device)).one()
+    token = csrf(admin_client.get("/admin").text)
+    response = admin_client.post(f"/admin/devices/{device.id}/block", data={"csrf_token": token})
+    assert response.status_code == 200 and "Blocked" in response.text
+    assert opn.allowed == []
+    html = admin_client.get("/admin/partials/devices").text
+    assert "Blocked" in html and "Unblock device" in html
+    response = admin_client.post(f"/admin/devices/{device.id}/unblock", data={"csrf_token": token})
+    assert "can sign in again" in response.text
+    session.refresh(device)
+    assert not device.blocked and device.revoked  # Unblocking does not silently reauthorize it.
+
+
+def test_blocking_requires_csrf_and_admin_network(guest, admin_client):
+    assert guest.post("/admin/devices/1/block").status_code in (403, 404)
+    assert admin_client.post("/admin/devices/1/block").status_code == 403
+
+
+async def test_presence_does_not_report_blocked_device_online(blocking, session, opn):
+    from app.models import utcnow
+
+    device = await register(blocking, session)
+    await blocking.devices.block_device(session, device, actor="admin")
+    emitted = apply_presence(session, blocking.bus, {A: Sighting("10.0.20.50", "arp")}, now=utcnow(), grace_seconds=0)
+    assert "device_online" not in emitted and "person_home" not in emitted
+    session.refresh(device)
+    assert not device.online
+
+
+def test_existing_database_gains_blocked_column_without_losing_devices(settings):
+    database = settings.database_url.removeprefix("sqlite:///")
+    with sqlite3.connect(database) as connection:
+        connection.executescript("""
+            CREATE TABLE device (
+                id INTEGER PRIMARY KEY, mac VARCHAR NOT NULL, person_uid VARCHAR, type VARCHAR,
+                nickname VARCHAR, hostname VARCHAR, user_agent VARCHAR, first_seen DATETIME,
+                last_seen DATETIME, current_ip VARCHAR, online BOOLEAN, revoked BOOLEAN,
+                revoked_at DATETIME, revoke_reason VARCHAR
+            );
+            INSERT INTO device (id,mac,type,online,revoked,first_seen)
+            VALUES (1,'aa:bb:cc:00:00:01','phone',0,0,'2026-01-01 00:00:00');
+        """)
+    init_engine(settings.database_url)
+    engine = init_engine(settings.database_url)  # Migration is idempotent across restarts.
+    with Session(engine) as session:
+        device = session.exec(select(Device)).one()
+        assert device.mac == A and device.blocked is False
+
+
+async def test_build_services_wires_dedicated_block_alias(settings, opn, dav):
+    settings.opnsense_blocked_alias_name = "GUEST_BLOCKED_MACS"
+    services = build_services(settings, opn_transport=opn.transport(), carddav_transport=dav.transport())
+    assert services.access.blocked_client.alias_name == "GUEST_BLOCKED_MACS"
+    await services.aclose()
+    settings.opnsense_blocked_alias_name = settings.opnsense_alias_name
+    with pytest.raises(ValueError, match="must differ"):
+        build_services(settings)
+
+
+async def test_internet_before_login_requires_deny_alias(services, session, opn):
+    device = await register(services, session)
+    services.access.use_alias = True
+    with pytest.raises(OPNsenseError, match="Internet blocking requires"):
+        await services.devices.block_device(session, device, actor="admin")
+    assert device.blocked and device.revoked
+    assert opn.allowed == []
+    assert session.get(Person, "u1") is not None
+
+
+async def test_reconciler_retries_alias_apply_after_failed_block(blocking, session, opn, monkeypatch):
+    device = await register(blocking, session)
+    original = blocking.access.blocked_client.reconfigure_alias
+
+    async def unavailable():
+        raise OPNsenseError("Alias configuration saved but apply failed")
+
+    monkeypatch.setattr(blocking.access.blocked_client, "reconfigure_alias", unavailable)
+    with pytest.raises(OPNsenseError):
+        await blocking.devices.block_device(session, device, actor="admin")
+    assert opn.blocked_alias == [A] and opn.allowed == [A]
+    monkeypatch.setattr(blocking.access.blocked_client, "reconfigure_alias", original)
+    await run_reconcile(blocking)
+    assert opn.blocked_alias == [A] and opn.allowed == []
+
+
+async def test_sign_in_cannot_overwrite_block_saved_during_network_grant(blocking, session, opn, monkeypatch):
+    from app.db import session_scope
+
+    await register(blocking, session)
+    original = blocking.access.allow
+
+    async def allow_then_block(*macs):
+        await original(*macs)
+        with session_scope() as other:
+            device = other.exec(select(Device).where(Device.mac == A)).one()
+            await blocking.devices.block_device(other, device, actor="admin")
+
+    monkeypatch.setattr(blocking.access, "allow", allow_then_block)
+    with pytest.raises(DeviceBlocked):
+        await register(blocking, session)
+    session.expire_all()
+    assert session.exec(select(Device)).one().blocked
+    assert opn.allowed == [] and opn.blocked_alias == [A]

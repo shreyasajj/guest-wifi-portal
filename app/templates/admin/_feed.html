@@ -10,6 +10,8 @@
     <span>
     {% if e.type == 'approval_resolved' %}{{ d.contact_name }}: approval {{ d.status.replace('_', ' ') }}{% if d.decided_by %} via {{ d.decided_by.replace('_', ' ') }}{% endif %}
     {% elif e.type == 'unidentified_device' %}{{ labels[e.type] }} <span class="mono">{{ d.mac }}</span>
+    {% elif e.type == 'device_revoked' and d.deleted %}<b>{{ d.person_name or d.label or d.mac }}</b> device deleted{% if d.label and d.person_name %} · {{ d.label }}{% endif %}
+    {% elif e.type == 'device_revoked' and d.blocked %}<b>{{ d.person_name or d.label or d.mac }}</b> device blocked{% if d.label and d.person_name %} · {{ d.label }}{% endif %}
     {% else %}<b>{{ d.name or d.person_name or d.contact_name or d.label or d.mac }}</b> {{ labels.get(e.type, e.type) }}{% if d.label and (d.name or d.person_name) %} · {{ d.label }}{% endif %}
     {% endif %}</span></li>
 {% endfor %}

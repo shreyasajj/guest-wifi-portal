@@ -155,3 +155,17 @@ td.num,.mono{font-family:var(--f-mono);font-size:.82rem;font-variant-numeric:tab
 .review{color:var(--warn);font-weight:700}
 details summary{cursor:pointer}
 .login-card{max-width:380px;margin:12vh auto 0}
+
+/* ---------- error diagnostics ---------- */
+.error-reference{font:700 1.1rem var(--f-mono);letter-spacing:.08em;text-align:center;overflow-wrap:anywhere}
+.error-list{display:grid;gap:12px;padding:14px;min-width:0}
+.error-entry{padding:14px;background:var(--panel-2);border:1px solid var(--line);border-radius:12px;min-width:0;overflow-wrap:anywhere}
+.error-heading{display:flex;align-items:center;justify-content:space-between;gap:8px 16px;flex-wrap:wrap}
+.error-heading time{font-size:.8rem;color:var(--muted)}
+.error-details{display:grid;grid-template-columns:130px minmax(0,1fr);gap:6px 12px;font-size:.88rem;margin:12px 0}
+.error-details dt{color:var(--muted)}.error-details dd{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}
+.error-entry summary{font-size:.85rem;color:var(--muted)}
+.error-search{display:grid;grid-template-columns:auto minmax(0,1fr) auto auto;gap:10px;padding:14px 16px;border-bottom:1px solid var(--line);font-size:.85rem}
+.error-search input{min-width:0;width:100%}
+@media(max-width:600px){.error-search{grid-template-columns:minmax(0,1fr) auto}.error-search label,.error-search input{grid-column:1/-1}}
+@media(max-width:480px){.error-details{grid-template-columns:minmax(0,1fr);gap:3px}.error-details dd{margin-bottom:8px}}

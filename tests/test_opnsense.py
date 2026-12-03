@@ -198,6 +198,24 @@ async def test_alias_missing_raises():
         await c.get_alias_macs()
 
 
+@pytest.mark.parametrize("section,field", [("zone", "allowedMACAddresses"), ("alias", "content")])
+@pytest.mark.parametrize("invalid", ["missing_section", "missing_field", "invalid_type", "invalid_mac"])
+async def test_invalid_allowed_list_is_not_treated_as_empty(section, field, invalid):
+    payload = {
+        "missing_section": {},
+        "missing_field": {section: {}},
+        "invalid_type": {section: {field: 42}},
+        "invalid_mac": {section: {field: "not-a-mac"}},
+    }[invalid]
+    client = OPNsenseClient("https://opn.test", "key", "secret",
+                           transport=httpx.MockTransport(lambda request: httpx.Response(200, json=payload)))
+    client._zone_uuid = ZONE_UUID
+    client._alias_uuid = ALIAS_UUID
+    with pytest.raises(OPNsenseError, match="Invalid"):
+        await (client.get_allowed_macs() if section == "zone" else client.get_alias_macs())
+    await client.aclose()
+
+
 async def test_both_mode_writes_both():
     fake = FakeOPNsense()
     access = AccessController(make(fake), use_zone=True, use_alias=True)

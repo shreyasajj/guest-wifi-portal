@@ -24,8 +24,10 @@
   <a href="/admin/devices" {% if active == 'devices' %}aria-current="page"{% endif %}>Devices</a>
   <a href="/admin/unidentified" {% if active == 'unidentified' %}aria-current="page"{% endif %}>Unidentified</a>
   <a href="/admin/audit" {% if active == 'audit' %}aria-current="page"{% endif %}>Audit log</a>
+  <a href="/admin/errors" {% if active == 'errors' %}aria-current="page"{% endif %}>Errors</a>
 </nav>
 <main class="wrap">
+  {% if blocking_notice %}<div class="flash warn" role="status">Internet blocking setup required: create a dedicated blocked-MAC alias and a guest-interface deny rule above internet allow rules, then set <code>OPNSENSE_BLOCKED_ALIAS_NAME</code>. Blocks are retained here, but internet cutoff is not configured yet.</div>{% endif %}
   <div id="flash" aria-live="polite"></div>
   {% block main %}{% endblock %}
 </main>

@@ -37,6 +37,7 @@ class Settings(BaseSettings):
     guest_interfaces: str = ""  # comma list; matched against ARP `intf` and lease `if`/`if_name`
     access_mode: Literal["zone", "alias", "both"] = "both"
     opnsense_alias_name: str = "GUEST_AUTH_MACS"
+    opnsense_blocked_alias_name: str = ""  # dedicated MAC deny alias; needs a guest-interface block rule
     dhcp_backend: Literal["kea", "dnsmasq", "isc", "none"] = "kea"
     dhcp_recent_seconds: int = 600
 
@@ -82,7 +83,7 @@ class Settings(BaseSettings):
     away_grace_seconds: int = 300
     reconcile_seconds: int = 60
     # What the reconciler does with an authorized device whose MAC is gone from OPNsense:
-    # revoke = treat it as removed on purpose; readd = put it back.
+    # revoke = delete the device and clean up its person; readd = restore its network access.
     missing_mac_action: Literal["revoke", "readd"] = "revoke"
     approval_expiry_check_seconds: int = 5
     mac_expiry_days: int = 0  # 0 = never remove devices that haven't been seen

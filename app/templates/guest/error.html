@@ -1,0 +1,13 @@
+{% extends "guest/base.html" %}
+{% block title %}Something went wrong · {{ site_name }}{% endblock %}
+{% block card %}
+<h1>Something went wrong</h1>
+<div class="form" role="alert">
+  <p class="ttl">{{ message }}</p>
+  {% if reference %}
+  <p class="note">If this keeps happening, give your host this error reference:</p>
+  <p class="error-reference">{{ reference }}</p>
+  {% endif %}
+  <a class="btn" href="/">Try again</a>
+</div>
+{% endblock %}

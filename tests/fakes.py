@@ -8,12 +8,16 @@ import httpx
 
 ZONE_UUID = "11111111-2222-3333-4444-555555555555"
 ALIAS_UUID = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+BLOCKED_ALIAS_UUID = "bbbbbbbb-cccc-dddd-eeee-ffffffffffff"
 
 
 class FakeOPNsense:
     def __init__(self):
         self.allowed: list[str] = []
         self.alias: list[str] = []
+        self.blocked_alias: list[str] = []
+        self.ndp: list[dict] = []
+        self.killed_states: list[str] = []
         self.sessions: list[dict] = []
         self.arp: list[dict] = []
         self.leases: dict[str, list[dict]] = {"kea": [], "dnsmasq": [], "isc": []}
@@ -57,6 +61,11 @@ class FakeOPNsense:
             return httpx.Response(200, json={"terminateCause": "Admin-Reset"})
         if path == "diagnostics/interface/get_arp":
             return httpx.Response(200, json=self.arp)
+        if path == "diagnostics/interface/get_ndp":
+            return httpx.Response(200, json=self.ndp)
+        if path == "diagnostics/firewall/kill_states":
+            self.killed_states.append(body["filter"])
+            return httpx.Response(200, json={"dropped_states": 1})
         if path == "kea/leases4/search":
             return httpx.Response(200, json={"rows": self.leases["kea"], "total": len(self.leases["kea"])})
         if path == "dnsmasq/leases/search":
@@ -64,7 +73,13 @@ class FakeOPNsense:
         if path == "dhcpv4/leases/search_lease":
             return httpx.Response(200, json={"rows": self.leases["isc"]})
         if path.startswith("firewall/alias/get_alias_uuid/"):
-            return httpx.Response(200, json={"uuid": ALIAS_UUID} if path.endswith("GUEST_AUTH_MACS") else [])
+            uuid = {"GUEST_AUTH_MACS": ALIAS_UUID, "GUEST_BLOCKED_MACS": BLOCKED_ALIAS_UUID}.get(path.rsplit("/", 1)[-1])
+            return httpx.Response(200, json={"uuid": uuid} if uuid else [])
+        if path == f"firewall/alias/get_item/{BLOCKED_ALIAS_UUID}":
+            return httpx.Response(200, json={"alias": {"content": "\n".join(self.blocked_alias)}})
+        if path == f"firewall/alias/set_item/{BLOCKED_ALIAS_UUID}":
+            self.blocked_alias = [m for m in body["alias"]["content"].split("\n") if m]
+            return httpx.Response(200, json={"result": "saved"})
         if path == f"firewall/alias/get_item/{ALIAS_UUID}":
             return httpx.Response(200, json={"alias": {"name": "GUEST_AUTH_MACS", "type": {"mac": {"selected": 1}},
                                                        "content": {m: {"value": m, "selected": 1} for m in self.alias}}})

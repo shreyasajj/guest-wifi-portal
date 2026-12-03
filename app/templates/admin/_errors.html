@@ -1,0 +1,27 @@
+{% if not errors %}<div class="empty">No errors recorded.</div>{% else %}
+<div class="error-list">
+  {% for error in errors %}{% set d = error.detail %}
+  <article class="error-entry" id="error-{{ error.target }}">
+    <div class="error-heading">
+      <a class="mono" href="/admin/errors?ref={{ error.target|urlencode }}">{{ error.target }}</a>
+      <time class="sub">{{ error.at.strftime('%Y-%m-%d %H:%M:%S') }} UTC</time>
+    </div>
+    <dl class="error-details">
+      <dt>Operation</dt><dd>{{ d.operation }}</dd>
+      <dt>Failed step</dt><dd><strong>{{ d.step }}</strong></dd>
+      {% if d.backend %}<dt>Backend request</dt><dd class="mono">{{ d.backend }}</dd>{% endif %}
+      <dt>Reason</dt><dd>{{ d.error }}</dd>
+    </dl>
+    <details>
+      <summary>More details</summary>
+      <dl class="error-details">
+        <dt>Error type</dt><dd>{{ d.error_type }}</dd>
+        <dt>Source</dt><dd>{{ error.actor }}</dd>
+        {% if d.route %}<dt>Request</dt><dd class="mono">{{ d.method }} {{ d.route }}</dd>{% endif %}
+        {% if d.client_ip %}<dt>Client IP</dt><dd class="mono">{{ d.client_ip }}</dd>{% endif %}
+      </dl>
+    </details>
+  </article>
+  {% endfor %}
+</div>
+{% endif %}

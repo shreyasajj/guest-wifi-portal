@@ -1,0 +1,25 @@
+{% extends "admin/base.html" %}
+{% block title %}Errors · {{ site_name }} Guest Admin{% endblock %}
+{% block main %}
+<section class="panel">
+  <div class="panel-h">
+    <h2>Errors</h2><span class="sub">{{ total }} recorded · newest first</span>
+  </div>
+  <form class="error-search inline-form" method="get" action="/admin/errors">
+    <label for="error-ref">Error reference</label>
+    <input id="error-ref" name="ref" value="{{ ref }}" maxlength="12" placeholder="Reference from the error page">
+    <button class="chip primary" type="submit">Find error</button>
+    <a href="/admin/errors">Show all</a>
+  </form>
+  {% include "admin/_errors.html" %}
+  {% if pages > 1 %}
+  <div class="panel-h">
+    <span class="sub">Page {{ page }} of {{ pages }}</span>
+    <div class="actions">
+      {% if page > 1 %}<a href="?page={{ page - 1 }}&ref={{ ref|urlencode }}">Newer</a>{% endif %}
+      {% if page < pages %}<a href="?page={{ page + 1 }}&ref={{ ref|urlencode }}">Older</a>{% endif %}
+    </div>
+  </div>
+  {% endif %}
+</section>
+{% endblock %}
