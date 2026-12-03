@@ -1,0 +1,146 @@
+"""Private failure diagnostics, correlated with a safe error reference shown to guests."""
+from __future__ import annotations
+
+import logging
+import re
+import uuid
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
+
+from fastapi import Request
+from fastapi.responses import JSONResponse
+from sqlalchemy.exc import SQLAlchemyError
+
+from .config import Settings
+from .db import session_scope
+from .events import audit
+from .security import client_ip
+from .templating import templates
+
+log = logging.getLogger(__name__)
+ERROR_ACTION = "portal_error"
+
+
+@dataclass
+class DiagnosticContext:
+    operation: str
+    step: str = "Handle request"
+    backend: str = ""
+    request: Request | None = None
+    settings: Settings | None = None
+
+
+_context: ContextVar[DiagnosticContext | None] = ContextVar("diagnostic_context", default=None)
+
+
+@contextmanager
+def diagnostic_context(operation: str, *, request: Request | None = None, settings=None):
+    context = DiagnosticContext(operation, request=request, settings=settings)
+    token = _context.set(context)
+    try:
+        yield context
+    finally:
+        _context.reset(token)
+
+
+def set_step(name: str) -> None:
+    if context := _context.get():
+        context.step = name
+        context.backend = ""
+
+
+def set_backend(name: str) -> None:
+    if context := _context.get():
+        context.backend = name
+
+
+def _safe_error(exc: Exception, settings=None) -> str:
+    # SQLAlchemy exception strings include SQL parameters (potentially passwords or birthdays).
+    if isinstance(exc, SQLAlchemyError):
+        reason = str(getattr(exc, "orig", "")).lower()
+        for match, description in (
+            ("readonly database", "The database is read-only."),
+            ("database is locked", "The database is locked."),
+            ("unable to open database", "The database file could not be opened."),
+            ("disk is full", "The database disk is full."),
+            ("disk full", "The database disk is full."),
+            ("disk i/o error", "The database encountered a disk I/O error."),
+        ):
+            if match in reason:
+                return f"Database operation failed. {description}"
+        return "Database operation failed. Check database availability, permissions and disk space."
+    message = str(exc) or type(exc).__name__
+    if settings:
+        secrets = [getattr(settings, field) for field in (
+            "secret_key", "opnsense_key", "opnsense_secret", "carddav_password",
+            "admin_password_hash", "oidc_client_secret",
+        )] + settings.api_token_list
+        for secret in sorted(set(secrets) - {""}, key=len, reverse=True):
+            # Preserve useful words when development credentials are a single character.
+            message = message.replace(secret, "[redacted]") if len(secret) >= 4 else re.sub(
+                r"(?<!\w)" + re.escape(secret) + r"(?!\w)", "[redacted]", message)
+    message = re.sub(r"(https?://)[^\s/@]+:[^\s/@]+@", r"\1[redacted]@", message)
+    message = re.sub(r"(?i)((?:password|secret|token|authorization|api[_-]?key)\s*[=:]\s*)[^\s&,;]+",
+                     r"\1[redacted]", message)
+    return message[:2000]
+
+
+def record_failure(exc: Exception, *, request: Request | None = None, settings=None,
+                   operation: str | None = None, step: str | None = None) -> str:
+    """Use a separate transaction so recording a failure cannot commit a failed operation."""
+    reference = uuid.uuid4().hex[:12].upper()
+    context = _context.get()
+    request = request or (context.request if context else None)
+    settings = settings or (request.app.state.services.settings if request else context.settings if context else None)
+    detail = {
+        "reference": reference,
+        "operation": operation or (context.operation if context else "Background task"),
+        "step": step or (context.step if context else "Unknown step"),
+        "backend": _safe_error(RuntimeError(context.backend), settings) if context and context.backend else "",
+        "error_type": type(exc).__name__,
+        "error": _safe_error(exc, settings),
+    }
+    actor = "system"
+    if request:
+        route = request.scope.get("route")
+        detail.update(method=request.method, route=getattr(route, "path", request.url.path), client_ip=client_ip(request))
+        actor = "admin" if request.url.path.startswith("/admin") else "api" if request.url.path.startswith("/api") else "guest"
+    try:
+        with session_scope() as session:
+            audit(session, ERROR_ACTION, actor=actor, target=reference, detail=detail, needs_review=True)
+    except Exception:  # The database itself may be unavailable; still render the error page.
+        log.error("Could not persist portal error reference=%s type=%s", reference, type(exc).__name__)
+    else:
+        log.error("Portal error reference=%s type=%s", reference, type(exc).__name__)
+    return reference
+
+
+def error_page(request: Request, reference: str | None, *, status: int = 503, message: str | None = None):
+    headers = {"Cache-Control": "no-store"}
+    if reference:
+        headers["X-Error-Reference"] = reference
+    return templates.TemplateResponse(request, "guest/error.html", {
+        "reference": reference,
+        "message": message or "We couldn't complete your request. Please try again in a minute.",
+    }, status_code=status, headers=headers)
+
+
+def failure_response(request: Request, exc: Exception, *, status: int = 503, message: str | None = None):
+    reference = record_failure(exc, request=request)
+    if request.url.path.startswith("/api/") or request.url.path in {"/waiting/status", "/captive-portal"}:
+        payload = {
+            "detail": "Something went wrong. Please try again later.", "error_reference": reference,
+        }
+        if request.url.path == "/waiting/status":
+            payload.update(state="failed", next=f"/error?ref={reference}")
+        response = JSONResponse(payload, status_code=status, headers={"Cache-Control": "no-store"})
+    else:
+        response = error_page(request, reference, status=status, message=message)
+        if request.headers.get("hx-request"):
+            response.headers["HX-Redirect"] = f"/error?ref={reference}"
+            response.headers["X-Result-Status"] = str(status)
+            # HTMX follows HX-Redirect only for a response it processes successfully.
+            response.status_code = 200
+    response.headers["X-Error-Reference"] = reference
+    return response

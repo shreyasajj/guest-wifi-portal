@@ -10,7 +10,6 @@ The first decision wins: transitions use `UPDATE ... WHERE status='pending'`.
 from __future__ import annotations
 
 import json
-import logging
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 
@@ -19,10 +18,9 @@ from sqlmodel import Session, col, select
 
 from .carddav import CardDAVClient, CardDAVError
 from .events import EventBus, audit
+from .diagnostics import record_failure, set_step
 from .matching import Contact
 from .models import ApprovalRequest, ApprovalStatus, DecidedBy, iso, utcnow
-
-log = logging.getLogger(__name__)
 
 DECISIONS = {
     "approve": ApprovalStatus.approved,
@@ -181,6 +179,7 @@ class ApprovalService:
         actor = actor or by.value
 
         if status == ApprovalStatus.approved:
+            set_step("Save approved birthday to Nextcloud")
             try:
                 if not self.carddav:
                     raise CardDAVError("CardDAV not configured")
@@ -189,10 +188,10 @@ class ApprovalService:
                 audit(session, "carddav_write", actor=actor, target=contact_uid,
                       detail={"request": req.id, "bday": req.entered_birthday}, needs_review=bool(note))
             except CardDAVError as exc:
-                log.warning("saving birthday for %s failed: %s", contact_uid, exc)
-                result.error = "Access granted, but saving the birthday to Nextcloud failed. See the audit log."
+                reference = record_failure(exc, operation="Approve guest access", step="Save approved birthday to Nextcloud")
+                result.error = f"Access granted, but saving the birthday to Nextcloud failed. Error reference: {reference}. See Errors."
                 audit(session, "carddav_write_failed", actor=actor, target=contact_uid,
-                      detail={"request": req.id, "error": str(exc)}, needs_review=True)
+                      detail={"request": req.id, "error_reference": reference}, needs_review=True)
 
         if note or result.error:
             req.note = note

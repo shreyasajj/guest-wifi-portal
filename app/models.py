@@ -70,6 +70,7 @@ class Device(SQLModel, table=True):
     last_seen: Optional[datetime] = None
     current_ip: Optional[str] = None
     online: bool = False
+    blocked: bool = False
     revoked: bool = False
     revoked_at: Optional[datetime] = None
     revoke_reason: Optional[str] = None

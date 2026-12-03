@@ -8,6 +8,8 @@ from dataclasses import dataclass
 from sqlmodel import Session, select
 
 from .events import EventBus, audit
+from .db import session_scope
+from .diagnostics import set_step
 from .matching import Contact
 from .models import Device, DeviceType, Person, UnidentifiedDevice, iso, utcnow
 from .opnsense import AccessController
@@ -20,10 +22,10 @@ class PersonBlocked(Exception):
 
 
 class DeviceBlocked(PersonBlocked):
-    """The MAC belongs to a blocked person, so nobody may register it until they're unblocked."""
+    """This MAC is blocked directly or belongs to a blocked person."""
 
-    def __init__(self, mac: str, owner: "Person"):
-        super().__init__(owner.contact_uid)
+    def __init__(self, mac: str, owner: Person | None = None):
+        super().__init__(mac)
         self.mac = mac
         self.owner = owner
 
@@ -36,6 +38,11 @@ def blocked_owner(session: Session, mac: str) -> Person | None:
         return None
     owner = session.get(Person, device.person_uid)
     return owner if owner is not None and owner.blocked else None
+
+
+def device_is_blocked(session: Session, mac: str) -> bool:
+    device = session.exec(select(Device).where(Device.mac == mac)).first()
+    return bool(device and device.blocked) or blocked_owner(session, mac) is not None
 
 
 @dataclass
@@ -54,7 +61,8 @@ def device_payload(d: Device, person: Person | None = None) -> dict:
     return {
         "device_id": d.id, "mac": d.mac, "type": d.type, "nickname": d.nickname, "label": d.label,
         "person_uid": d.person_uid, "person_name": person.display_name if person else None,
-        "online": d.online, "revoked": d.revoked, "current_ip": d.current_ip,
+        "online": d.online and not d.blocked and not (person and person.blocked),
+        "blocked": d.blocked or bool(person and person.blocked), "revoked": d.revoked, "current_ip": d.current_ip,
         "first_seen": iso(d.first_seen) if d.first_seen else None,
         "last_seen": iso(d.last_seen) if d.last_seen else None,
     }
@@ -88,8 +96,9 @@ class DeviceService:
     async def register(self, session: Session, *, contact: Contact, mac: str, ip: str | None,
                        device_type: DeviceType, nickname: str | None, user_agent: str | None,
                        replace_phone: bool = False, actor: str = "guest") -> Registered | PhoneConflict:
+        set_step("Check device ownership and save contact")
         owner = blocked_owner(session, mac)
-        if owner is not None:
+        if device_is_blocked(session, mac):
             raise DeviceBlocked(mac, owner)
         person = upsert_person(session, contact)
         if person.blocked:
@@ -108,8 +117,22 @@ class DeviceService:
                       detail={"person": person.contact_uid, "replaced_by": mac}, commit=False)
 
         # Grant access first: if OPNsense fails, nothing is half-saved.
+        set_step("Grant network access in OPNsense")
         await self.access.allow(mac)
 
+        # A block can be saved while the network call is in flight. Read it in a fresh
+        # session so a verified browser cannot reauthorize a newly blocked device/person.
+        with session_scope() as check:
+            blocked_device = device_is_blocked(check, mac)
+            blocked_person = check.get(Person, contact.uid)
+            person_blocked = bool(blocked_person and blocked_person.blocked)
+        if blocked_device or person_blocked:
+            await self.access.block(mac)
+            if blocked_device:
+                raise DeviceBlocked(mac)
+            raise PersonBlocked(contact.uid)
+
+        set_step("Save registered device")
         now = utcnow()
         device = session.exec(select(Device).where(Device.mac == mac)).first()
         is_new = device is None
@@ -132,6 +155,7 @@ class DeviceService:
         session.commit()
         session.refresh(device)
 
+        set_step("Record registration and publish device event")
         audit(session, "device_registered", actor=actor, target=mac,
               detail={"person": person.contact_uid, "type": device.type, "ip": ip,
                       "previous_owner": previous_owner, "new": is_new})
@@ -145,7 +169,9 @@ class DeviceService:
                             publish: bool = True, remove_orphan: bool = True) -> Device:
         """Revoke one device. If it was the owner's last active device, the owner is removed too
         (unless they are blocked: the block has to survive so they can't sign in again)."""
+        set_step("Revoke network access in OPNsense")
         await self.access.remove(device.mac)
+        set_step("Save revoked device")
         device.revoked = True
         device.revoked_at = utcnow()
         device.revoke_reason = reason
@@ -168,7 +194,7 @@ class DeviceService:
         if person is None or person.blocked:
             return False
         devices = session.exec(select(Device).where(Device.person_uid == person_uid)).all()
-        if any(not d.revoked for d in devices):
+        if any(not d.revoked or d.blocked for d in devices):
             return False
         for d in devices:
             session.delete(d)
@@ -180,24 +206,64 @@ class DeviceService:
         self.bus.publish(session, "person_removed", {"person_uid": person_uid, "name": person.display_name})
         return True
 
+    async def delete_device(self, session: Session, device: Device, *, actor: str, reason: str) -> None:
+        """Forget a device removed in OPNsense; keep blocked ownership as a login deny record."""
+        person = session.get(Person, device.person_uid) if device.person_uid else None
+        if device.blocked or (person and person.blocked):
+            if not device.revoked:
+                await self.revoke_device(session, device, actor=actor, reason=reason)
+            return
+
+        set_step("Remove remaining network access and disconnect device")
+        await self.access.remove(device.mac)
+        payload = {**device_payload(device, person), "revoked": True, "online": False, "deleted": True}
+        person_uid = device.person_uid
+        mac = device.mac
+        set_step("Delete device removed from OPNsense")
+        session.delete(device)
+        session.flush()
+        person_removed = self.remove_person_if_orphaned(session, person_uid, actor=actor) if person_uid else False
+        went_away = bool(person and not person_removed and person.home and not tracked_phone(session, person_uid))
+        if went_away:
+            person.home = False
+            person.home_changed_at = utcnow()
+            session.add(person)
+        session.commit()
+        audit(session, "device_removed", actor=actor, target=mac,
+              detail={"person": person_uid, "reason": reason})
+        # Existing consumers refresh their snapshot on device_revoked; deleted distinguishes removal.
+        self.bus.publish(session, "device_revoked", payload)
+        if went_away:
+            self.bus.publish(session, "person_away", {"person_uid": person_uid, "name": person.display_name,
+                                                      "home": False, "device_mac": None})
+
     async def revoke_person(self, session: Session, person: Person, *, actor: str) -> list[Device]:
-        devices = session.exec(select(Device).where(Device.person_uid == person.contact_uid,
-                                                    Device.revoked == False)).all()  # noqa: E712
-        for d in devices:
-            await self.revoke_device(session, d, actor=actor, reason="person revoked", remove_orphan=False)
+        """Persist the block before network calls, so an outage cannot erase the decision."""
+        devices = session.exec(select(Device).where(Device.person_uid == person.contact_uid)).all()
         person.blocked = True
         person.blocked_at = utcnow()
         person.home = False
+        person.home_changed_at = utcnow()
+        for device in devices:
+            device.revoked = True
+            device.revoked_at = utcnow()
+            device.revoke_reason = "person blocked"
+            device.online = False
+            session.add(device)
         session.add(person)
         session.commit()
         audit(session, "person_revoked", actor=actor, target=person.contact_uid,
               detail={"devices": [d.mac for d in devices]})
         self.bus.publish(session, "person_revoked", {"person_uid": person.contact_uid,
                                                      "name": person.display_name,
-                                                     "devices": [d.mac for d in devices]})
+                                                     "devices": [d.mac for d in devices], "blocked": True})
+        for device in devices:
+            self.bus.publish(session, "device_revoked", device_payload(device, person))
+        set_step("Enforce person block in OPNsense")
+        await self.access.block(*(d.mac for d in devices))
         return list(devices)
 
-    def unblock_person(self, session: Session, person: Person, *, actor: str) -> None:
+    async def unblock_person(self, session: Session, person: Person, *, actor: str) -> None:
         person.blocked = False
         person.blocked_at = None
         session.add(person)
@@ -205,6 +271,39 @@ class DeviceService:
         audit(session, "person_unblocked", actor=actor, target=person.contact_uid)
         self.bus.publish(session, "person_unblocked", {"person_uid": person.contact_uid,
                                                        "name": person.display_name})
+        devices = session.exec(select(Device).where(Device.person_uid == person.contact_uid, Device.blocked == False)).all()  # noqa: E712
+        set_step("Remove person block from OPNsense")
+        await self.access.unblock(*(device.mac for device in devices))
+
+    async def block_device(self, session: Session, device: Device, *, actor: str) -> None:
+        device.blocked = True
+        device.revoked = True
+        device.revoked_at = utcnow()
+        device.revoke_reason = "device blocked"
+        device.online = False
+        person = session.get(Person, device.person_uid) if device.person_uid else None
+        session.add(device)
+        session.flush()
+        if person and not tracked_phone(session, person.contact_uid):
+            person.home = False
+            person.home_changed_at = utcnow()
+            session.add(person)
+        session.commit()
+        audit(session, "device_blocked", actor=actor, target=device.mac)
+        self.bus.publish(session, "device_revoked", device_payload(device, person))
+        set_step("Enforce device block in OPNsense")
+        await self.access.block(device.mac)
+
+    async def unblock_device(self, session: Session, device: Device, *, actor: str) -> None:
+        device.blocked = False
+        session.add(device)
+        session.commit()
+        person = session.get(Person, device.person_uid) if device.person_uid else None
+        audit(session, "device_unblocked", actor=actor, target=device.mac)
+        self.bus.publish(session, "device_updated", device_payload(device, person))
+        if not (person and person.blocked):
+            set_step("Remove device block from OPNsense")
+            await self.access.unblock(device.mac)
 
     async def adopt(self, session: Session, *, mac: str, contact: Contact, device_type: DeviceType,
                     nickname: str | None, actor: str) -> Registered:
@@ -216,7 +315,9 @@ class DeviceService:
         return result
 
     async def remove_unidentified(self, session: Session, mac: str, *, actor: str) -> None:
+        set_step("Remove unidentified device access in OPNsense")
         await self.access.remove(mac)
+        set_step("Remove unidentified device from the database")
         row = session.get(UnidentifiedDevice, mac)
         if row:
             session.delete(row)

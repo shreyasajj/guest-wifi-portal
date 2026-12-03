@@ -10,7 +10,8 @@
   <td class="mono">{{ d.current_ip or '—' }}</td>
   <td>{{ d.first_seen.strftime('%Y-%m-%d') }}</td>
   <td>{{ d.last_seen|ago }}</td>
-  <td>{% if d.revoked %}<span class="pill bad" title="{{ d.revoke_reason or '' }}">{{ 'Expired' if (d.revoke_reason or '').startswith('expired') else 'Revoked' }}</span>
+  <td>{% if d.blocked or (p and p.blocked) %}<span class="pill bad">Blocked</span>
+      {% elif d.revoked %}<span class="pill bad" title="{{ d.revoke_reason or '' }}">{{ 'Expired' if (d.revoke_reason or '').startswith('expired') else 'Revoked' }}</span>
       {% elif d.online %}<span class="pill ok">Online</span>{% else %}<span class="pill off">Offline</span>{% endif %}</td>
   <td style="text-align:right">
     {% if not d.revoked %}
@@ -22,8 +23,16 @@
           <button class="chip primary" type="submit">Save</button>
         </form>
       </details>
-      <button class="chip danger" hx-post="/admin/devices/{{ d.id }}/revoke" hx-target="#flash" hx-confirm="Revoke {{ d.label }}? It loses access and its session is disconnected.">Revoke</button>
+      <button class="chip danger" hx-post="/admin/devices/{{ d.id }}/revoke" hx-target="#flash" hx-confirm="Remove current access for {{ d.label }}? They can sign in again unless blocked.">Revoke access</button>
     </div>
+    {% endif %}
+    {% if d.blocked %}
+    <button class="chip plain" hx-post="/admin/devices/{{ d.id }}/unblock" hx-target="#flash">Unblock device</button>
+    {% elif p and p.blocked %}
+    <a class="chip plain" href="/admin/people">Owner blocked</a>
+    {% else %}
+    <button class="chip danger" hx-post="/admin/devices/{{ d.id }}/block" hx-target="#flash"
+      hx-confirm="Block {{ d.label }} until you unblock it? Its record will be kept.">Block device</button>
     {% endif %}
   </td>
 </tr>

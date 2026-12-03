@@ -13,6 +13,8 @@ retries once with the pre-25.7 camelCase name (see _request).
     POST /api/captiveportal/session/disconnect/{zoneid}    body: sessionId
   Diagnostics
     GET  /api/diagnostics/interface/get_arp                 ARP table
+    GET  /api/diagnostics/interface/get_ndp                 IPv6 neighbors for blocked devices
+    POST /api/diagnostics/firewall/kill_states              filter: exact device IP (blocking only)
   DHCP leases (one of)
     GET  /api/kea/leases4/search                           Kea DHCPv4
     GET  /api/dnsmasq/leases/search                        Dnsmasq
@@ -26,14 +28,16 @@ retries once with the pre-25.7 camelCase name (see _request).
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import logging
 import time
 from dataclasses import dataclass
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable
 
 import httpx
 
 from .macs import normalize_mac
+from .diagnostics import set_backend
 
 log = logging.getLogger(__name__)
 
@@ -96,6 +100,23 @@ def parse_list_field(value: Any) -> list[str]:
     return [p.strip() for p in parts if p and p.strip()]
 
 
+def _allowed_macs(data: Any, section: str, field: str) -> set[str]:
+    """A malformed response must never look like an intentionally emptied allowed list."""
+    values = data.get(section) if isinstance(data, dict) else None
+    if not isinstance(values, dict) or field not in values:
+        raise OPNsenseError(f"Invalid allowed-MAC response: missing {section}.{field}")
+    raw = values[field]
+    if raw is not None and not isinstance(raw, (str, list, dict)):
+        raise OPNsenseError(f"Invalid allowed-MAC response: unexpected {section}.{field} value")
+    macs = set()
+    for value in parse_list_field(raw):
+        mac = normalize_mac(value)
+        if not mac:
+            raise OPNsenseError(f"Invalid MAC address in {section}.{field}")
+        macs.add(mac)
+    return macs
+
+
 def _epoch(value: Any) -> float | None:
     if value in (None, "", 0, "0"):
         return None
@@ -148,6 +169,7 @@ class OPNsenseClient:
 
     # ------------------------------------------------------------------ http
     async def _send(self, method: str, path: str, **kw) -> httpx.Response:
+        set_backend(f"OPNsense {method} /api/{path.lstrip('/')}")
         try:
             return await self._http.request(method, path.lstrip("/"), **kw)
         except httpx.HTTPError as exc:
@@ -189,8 +211,7 @@ class OPNsenseClient:
     async def get_allowed_macs(self) -> set[str]:
         uuid = await self.zone_uuid()
         data = await self._get(f"captiveportal/settings/get_zone/{uuid}")
-        zone = data.get("zone", {})
-        return {m for m in (normalize_mac(x) for x in parse_list_field(zone.get("allowedMACAddresses"))) if m}
+        return _allowed_macs(data, "zone", "allowedMACAddresses")
 
     async def _write_allowed_macs(self, macs: Iterable[str]) -> None:
         uuid = await self.zone_uuid()
@@ -323,6 +344,12 @@ class OPNsenseClient:
             )
         return out
 
+    async def kill_states_for_ip(self, ip: str) -> None:
+        address = ipaddress.ip_address(ip)
+        result = await self._post("diagnostics/firewall/kill_states", {"filter": str(address)})
+        if not isinstance(result, dict) or "dropped_states" not in result:
+            raise OPNsenseError("Firewall state removal did not return dropped_states")
+
     # ----------------------------------------------------------------- alias
     async def alias_uuid(self) -> str:
         if self._alias_uuid:
@@ -337,15 +364,19 @@ class OPNsenseClient:
     async def get_alias_macs(self) -> set[str]:
         uuid = await self.alias_uuid()
         data = await self._get(f"firewall/alias/get_item/{uuid}")
-        content = data.get("alias", {}).get("content")
-        return {m for m in (normalize_mac(x) for x in parse_list_field(content)) if m}
+        return _allowed_macs(data, "alias", "content")
 
     async def _write_alias_macs(self, macs: Iterable[str]) -> None:
         uuid = await self.alias_uuid()
         res = await self._post(f"firewall/alias/set_item/{uuid}", {"alias": {"content": "\n".join(sorted(macs))}})
         if res.get("result") != "saved":
             raise OPNsenseError(f"alias setItem failed: {res}")
-        await self._post("firewall/alias/reconfigure")
+        await self.reconfigure_alias()
+
+    async def reconfigure_alias(self) -> None:
+        result = await self._post("firewall/alias/reconfigure")
+        if not isinstance(result, dict) or result.get("status") != "ok":
+            raise OPNsenseError("Applying firewall alias configuration failed")
 
     async def add_alias_macs(self, *macs: str) -> bool:
         wanted = {m for m in (normalize_mac(x) for x in macs) if m}
@@ -369,10 +400,74 @@ class OPNsenseClient:
 class AccessController:
     """Grants or removes access according to ACCESS_MODE (zone, alias or both)."""
 
-    def __init__(self, client: OPNsenseClient, *, use_zone: bool, use_alias: bool):
+    def __init__(self, client: OPNsenseClient, *, use_zone: bool, use_alias: bool,
+                 blocked_client: OPNsenseClient | None = None):
         self.client = client
         self.use_zone = use_zone
         self.use_alias = use_alias
+        self.blocked_client = blocked_client
+        self._block_lock = asyncio.Lock()
+        self._block_apply_pending = True
+
+    @property
+    def blocking_notice(self) -> str | None:
+        if self.use_alias and not self.blocked_client:
+            return "Full internet blocking requires an enforced captive portal, or a configured blocked-MAC alias and deny rule."
+        return None
+
+    async def block(self, *macs: str) -> None:
+        async with self._block_lock:
+            if not macs:
+                return
+            if self.blocked_client:
+                self._block_apply_pending = True
+                if not await self.blocked_client.add_alias_macs(*macs):
+                    await self.blocked_client.reconfigure_alias()
+                self._block_apply_pending = False
+            await self.remove(*macs)
+            if self.blocked_client:
+                await self.clear_blocked_states(set(macs))
+            elif self.use_alias:
+                raise OPNsenseError("Internet blocking requires a dedicated blocked-MAC alias and guest-interface deny rule. "
+                                    "Configure OPNSENSE_BLOCKED_ALIAS_NAME after creating the alias and rule.")
+
+    async def unblock(self, *macs: str) -> None:
+        async with self._block_lock:
+            if self.blocked_client and macs:
+                self._block_apply_pending = True
+                if not await self.blocked_client.remove_alias_macs(*macs):
+                    await self.blocked_client.reconfigure_alias()
+                self._block_apply_pending = False
+
+    async def sync_blocks(self, macs: set[str] | Callable[[], set[str]]) -> None:
+        async with self._block_lock:
+            if not self.blocked_client:
+                return
+            macs = macs() if callable(macs) else macs
+            current = await self.blocked_client.get_alias_macs()
+            if current != macs:
+                self._block_apply_pending = True
+                await self.blocked_client._write_alias_macs(macs)
+                self._block_apply_pending = False
+            elif self._block_apply_pending:
+                # Retry applying a previously saved alias if its earlier reconfigure failed.
+                await self.blocked_client.reconfigure_alias()
+                self._block_apply_pending = False
+            if macs:
+                await self.clear_blocked_states(macs)
+
+    async def clear_blocked_states(self, macs: set[str]) -> None:
+        addresses = {row.ip for row in await self.client.get_arp() if row.mac in macs and not row.expired}
+        ndp = await self.client._get("diagnostics/interface/get_ndp")
+        if not isinstance(ndp, list):
+            raise OPNsenseError("Invalid IPv6 neighbor response while enforcing block")
+        for row in ndp:
+            if normalize_mac(row.get("mac")) in macs and row.get("ip"):
+                address = ipaddress.ip_address(row["ip"].split("%", 1)[0])
+                if not address.is_link_local:
+                    addresses.add(str(address))
+        for address in sorted(addresses):
+            await self.client.kill_states_for_ip(address)
 
     async def allow(self, *macs: str) -> None:
         if self.use_zone:

@@ -3,17 +3,17 @@ from __future__ import annotations
 
 import hmac
 import html
-import logging
 
 from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerificationError
-from fastapi import APIRouter, Depends, Form, HTTPException, Request
+from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, StreamingResponse
 from sqlmodel import Session, col, func, select
 
 from ..approvals import AlreadyResolved, ContactChoiceRequired, NotFound
 from ..carddav import CardDAVError
 from ..db import get_session
+from ..diagnostics import ERROR_ACTION, record_failure, set_step
 from ..devices import DeviceBlocked, PersonBlocked, blocked_owner
 from ..events import audit
 from ..macs import normalize_mac
@@ -24,7 +24,6 @@ from ..security import client_ip, csrf_protect, current_admin, require_admin_net
 from ..templating import templates
 from ..views import approvals_view, people_view, sse_stream, status_view, unidentified_view
 
-log = logging.getLogger(__name__)
 router = APIRouter(prefix="/admin", dependencies=[Depends(require_admin_network)])
 _ph = PasswordHasher()
 
@@ -45,7 +44,9 @@ def _svc(request: Request):
 
 
 def _page(request: Request, name: str, admin: dict, active: str, **ctx):
-    return templates.TemplateResponse(request, name, {"admin": admin, "active": active, **ctx})
+    set_step("Render admin page")
+    return templates.TemplateResponse(request, name, {"admin": admin, "active": active,
+                                                       "blocking_notice": _svc(request).access.blocking_notice, **ctx})
 
 
 def _flash(kind: str, message: str, status: int = 200) -> HTMLResponse:
@@ -56,10 +57,20 @@ def _flash(kind: str, message: str, status: int = 200) -> HTMLResponse:
     return resp
 
 
+def _backend_failure(request: Request, session: Session, exc: Exception, message: str) -> HTMLResponse:
+    session.rollback()
+    reference = record_failure(exc, request=request)
+    response = _flash("bad", f"{message} Error reference: {reference}. See Errors for the failed step.", 502)
+    response.headers["X-Error-Reference"] = reference
+    return response
+
+
 async def _contacts_for_picker(request: Request) -> list[Contact]:
+    set_step("Load contacts for the device owner picker")
     try:
         return sorted(await _svc(request).carddav.contacts(), key=lambda c: c.display_name.lower())
-    except CardDAVError:
+    except CardDAVError as exc:
+        record_failure(exc, request=request)
         return []
 
 
@@ -113,6 +124,7 @@ async def oidc_callback(request: Request, session: Session = Depends(get_session
     if not oauth:
         raise HTTPException(404)
     st = _svc(request).settings
+    set_step("Complete identity provider sign-in")
     try:
         token = await oauth.oidc.authorize_access_token(request)
         claims = dict(token.get("userinfo") or {})
@@ -121,8 +133,8 @@ async def oidc_callback(request: Request, session: Session = Depends(get_session
         except Exception:  # noqa: BLE001 - userinfo is optional when the ID token has the claims
             pass
     except Exception as exc:  # noqa: BLE001
-        log.warning("OIDC login failed: %s", exc)
-        return RedirectResponse("/admin/login?error=Sign-in+failed", status_code=303)
+        reference = record_failure(exc, request=request)
+        return RedirectResponse(f"/admin/login?error=Sign-in+failed.+Error+reference:+{reference}", status_code=303)
     groups = claims.get("groups") or []
     if isinstance(groups, str):
         groups = [groups]
@@ -146,7 +158,10 @@ async def logout(request: Request):
 # ----------------------------------------------------------------- pages
 @router.get("")
 async def dashboard(request: Request, admin: dict = Depends(require_admin), session: Session = Depends(get_session)):
-    return _page(request, "admin/dashboard.html", admin, "dashboard")
+    set_step("Read recent error diagnostics")
+    errors = session.exec(select(AuditLog).where(AuditLog.action == ERROR_ACTION)
+                          .order_by(col(AuditLog.id).desc()).limit(5)).all()
+    return _page(request, "admin/dashboard.html", admin, "dashboard", errors=errors)
 
 
 @router.get("/people")
@@ -177,6 +192,19 @@ async def audit_page(request: Request, page: int = 1, review: int = 0, admin: di
                  review=review, total=total)
 
 
+@router.get("/errors")
+async def errors_page(request: Request, page: int = Query(1, ge=1), ref: str = "",
+                      admin: dict = Depends(require_admin), session: Session = Depends(get_session)):
+    set_step("Read error diagnostics")
+    query = select(AuditLog).where(AuditLog.action == ERROR_ACTION)
+    if ref:
+        query = query.where(AuditLog.target == ref.strip().upper())
+    total = session.exec(select(func.count()).select_from(query.subquery())).one()
+    errors = session.exec(query.order_by(col(AuditLog.id).desc()).offset((page - 1) * 50).limit(50)).all()
+    return _page(request, "admin/errors.html", admin, "errors", errors=errors, total=total,
+                 page=page, pages=max(1, -(-total // 50)), ref=ref)
+
+
 # -------------------------------------------------------------- partials
 @router.get("/partials/{name}")
 async def partial(name: str, request: Request, admin: dict = Depends(require_admin),
@@ -205,6 +233,9 @@ async def partial(name: str, request: Request, admin: dict = Depends(require_adm
         ctx["contacts"] = await _contacts_for_picker(request)
     elif name == "feed":
         ctx["events"] = [e.as_dict() for e in session.exec(select(Event).order_by(col(Event.id).desc()).limit(25)).all()]
+    elif name == "errors":
+        ctx["errors"] = session.exec(select(AuditLog).where(AuditLog.action == ERROR_ACTION)
+                                     .order_by(col(AuditLog.id).desc()).limit(5)).all()
     else:
         raise HTTPException(404)
     return templates.TemplateResponse(request, f"admin/_{name}.html", ctx)
@@ -212,12 +243,13 @@ async def partial(name: str, request: Request, admin: dict = Depends(require_adm
 
 async def _contact_names(request: Request, uids: set[str]) -> dict[str, Contact]:
     out = {}
+    set_step("Load contact names for approval requests")
     try:
         for c in await _svc(request).carddav.contacts():
             if c.uid in uids:
                 out[c.uid] = c
-    except CardDAVError:
-        pass
+    except CardDAVError as exc:
+        record_failure(exc, request=request)
     return out
 
 
@@ -253,9 +285,8 @@ async def revoke_device(device_id: int, request: Request, admin: dict = Depends(
         return _flash("bad", "Device not found.", 404)
     try:
         await _svc(request).devices.revoke_device(session, d, actor=admin["name"])
-    except OPNsenseError:
-        log.exception("OPNsense request failed")
-        return _flash("bad", "OPNsense request failed. Details are in the portal logs.", 502)
+    except OPNsenseError as exc:
+        return _backend_failure(request, session, exc, "OPNsense request failed.")
     return _flash("ok", f"Revoked {d.label} ({d.mac}).")
 
 
@@ -285,6 +316,7 @@ async def edit_device(device_id: int, request: Request, device_type: str = Form(
 
 
 @router.post("/people/{uid}/revoke", dependencies=[Depends(csrf_protect)])
+@router.post("/people/{uid}/block", dependencies=[Depends(csrf_protect)])
 async def revoke_person(uid: str, request: Request, admin: dict = Depends(require_admin),
                         session: Session = Depends(get_session)):
     p = session.get(Person, uid)
@@ -292,10 +324,39 @@ async def revoke_person(uid: str, request: Request, admin: dict = Depends(requir
         return _flash("bad", "Person not found.", 404)
     try:
         devs = await _svc(request).devices.revoke_person(session, p, actor=admin["name"])
-    except OPNsenseError:
-        log.exception("OPNsense request failed")
-        return _flash("bad", "OPNsense request failed. Details are in the portal logs.", 502)
-    return _flash("ok", f"Revoked {p.display_name} ({len(devs)} device{'s' if len(devs) != 1 else ''}) and blocked future logins.")
+    except OPNsenseError as exc:
+        return _backend_failure(request, session, exc, "Person block saved, but OPNsense enforcement failed. It will be retried.")
+    notice = _svc(request).access.blocking_notice
+    return _flash("warn" if notice else "ok", f"Blocked {p.display_name} and their {len(devs)} device(s). " + (notice or ""))
+
+
+@router.post("/devices/{device_id}/block", dependencies=[Depends(csrf_protect)])
+async def block_device(device_id: int, request: Request, admin: dict = Depends(require_admin),
+                       session: Session = Depends(get_session)):
+    device = session.get(Device, device_id)
+    if not device:
+        return _flash("bad", "Device not found.", 404)
+    try:
+        await _svc(request).devices.block_device(session, device, actor=admin["name"])
+    except OPNsenseError as exc:
+        return _backend_failure(request, session, exc, "Device block saved, but OPNsense enforcement failed. It will be retried.")
+    notice = _svc(request).access.blocking_notice
+    return _flash("warn" if notice else "ok", f"Blocked {device.label}. " + (notice or ""))
+
+
+@router.post("/devices/{device_id}/unblock", dependencies=[Depends(csrf_protect)])
+async def unblock_device(device_id: int, request: Request, admin: dict = Depends(require_admin),
+                         session: Session = Depends(get_session)):
+    device = session.get(Device, device_id)
+    if not device:
+        return _flash("bad", "Device not found.", 404)
+    try:
+        await _svc(request).devices.unblock_device(session, device, actor=admin["name"])
+    except OPNsenseError as exc:
+        return _backend_failure(request, session, exc, "Unblock saved, but updating OPNsense failed. It will be retried.")
+    owner = blocked_owner(session, device.mac)
+    return _flash("warn" if owner else "ok", "Device block removed. " +
+                  ("The owner is still blocked." if owner else "This device can sign in again."))
 
 
 @router.post("/people/{uid}/unblock", dependencies=[Depends(csrf_protect)])
@@ -304,7 +365,10 @@ async def unblock_person(uid: str, request: Request, admin: dict = Depends(requi
     p = session.get(Person, uid)
     if not p:
         return _flash("bad", "Person not found.", 404)
-    _svc(request).devices.unblock_person(session, p, actor=admin["name"])
+    try:
+        await _svc(request).devices.unblock_person(session, p, actor=admin["name"])
+    except OPNsenseError as exc:
+        return _backend_failure(request, session, exc, "Unblock saved, but updating OPNsense failed. It will be retried.")
     return _flash("ok", f"{p.display_name} can sign in again.")
 
 
@@ -315,11 +379,11 @@ async def adopt(mac: str, request: Request, contact_uid: str = Form(...), device
     mac_n = normalize_mac(mac)
     if not mac_n:
         return _flash("bad", "Invalid MAC.", 400)
+    set_step("Load contact for device adoption")
     try:
         contact = await svc.carddav.get_by_uid(contact_uid)
-    except CardDAVError:
-        log.exception("loading contacts failed")
-        return _flash("bad", "Couldn't load contacts from Nextcloud. Details are in the portal logs.", 502)
+    except CardDAVError as exc:
+        return _backend_failure(request, session, exc, "Couldn't load contacts from Nextcloud.")
     if not contact:
         return _flash("bad", "Contact not found.", 404)
     try:
@@ -330,14 +394,11 @@ async def adopt(mac: str, request: Request, contact_uid: str = Form(...), device
         await svc.devices.adopt(session, mac=mac_n, contact=contact, device_type=dtype, nickname=nickname,
                                 actor=admin["name"])
     except DeviceBlocked:
-        owner = blocked_owner(session, mac_n)
-        name = owner.display_name if owner else "a blocked person"
-        return _flash("bad", f"{mac_n} belongs to {name}, who is blocked. Unblock them first.", 409)
+        return _flash("bad", f"{mac_n} or its owner is blocked. Unblock them before assigning this device.", 409)
     except PersonBlocked:
         return _flash("bad", f"{contact.display_name} is blocked. Unblock them first.", 409)
-    except OPNsenseError:
-        log.exception("OPNsense request failed")
-        return _flash("bad", "OPNsense request failed. Details are in the portal logs.", 502)
+    except OPNsenseError as exc:
+        return _backend_failure(request, session, exc, "OPNsense request failed.")
     return _flash("ok", f"Assigned {mac_n} to {contact.display_name}.")
 
 
@@ -349,9 +410,8 @@ async def remove_unidentified(mac: str, request: Request, admin: dict = Depends(
         return _flash("bad", "Invalid MAC.", 400)
     try:
         await _svc(request).devices.remove_unidentified(session, mac_n, actor=admin["name"])
-    except OPNsenseError:
-        log.exception("OPNsense request failed")
-        return _flash("bad", "OPNsense request failed. Details are in the portal logs.", 502)
+    except OPNsenseError as exc:
+        return _backend_failure(request, session, exc, "OPNsense request failed.")
     return _flash("ok", f"Removed {mac_n}.")
 
 

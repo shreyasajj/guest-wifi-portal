@@ -14,7 +14,7 @@ from .devices import device_payload
 from .models import ApprovalRequest, ApprovalStatus, Device, DeviceType, Event, Person, UnidentifiedDevice, iso
 
 
-def people_view(session: Session) -> list[dict]:
+def people_view(session: Session, include_blocked: bool = True) -> list[dict]:
     devices = session.exec(select(Device)).all()
     by_person: dict[str, list[Device]] = {}
     for d in devices:
@@ -23,14 +23,17 @@ def people_view(session: Session) -> list[dict]:
     out = []
     for p in session.exec(select(Person).order_by(Person.display_name)).all():
         ds = by_person.get(p.contact_uid, [])
-        phone = next((d for d in ds if d.type == DeviceType.phone.value and not d.revoked), None)
+        if not include_blocked and (p.blocked or not any(not d.revoked and not d.blocked for d in ds)):
+            continue
+        phone = next((d for d in ds if d.type == DeviceType.phone.value and not d.revoked and not d.blocked), None)
         out.append({
             "person_uid": p.contact_uid, "name": p.display_name, "phones": p.phones, "email": p.email,
-            "blocked": p.blocked, "home": p.home,
+            "blocked": p.blocked, "home": p.home and not p.blocked and phone is not None,
             "home_changed_at": iso(p.home_changed_at) if p.home_changed_at else None,
             "tracked_device_mac": phone.mac if phone else None,
             "tracked_device_id": phone.id if phone else None,
-            "devices": [device_payload(d, p) for d in sorted(ds, key=lambda d: (d.revoked, d.type != "phone", d.label))],
+            "devices": [device_payload(d, p) for d in sorted(ds, key=lambda d: (d.revoked, d.type != "phone", d.label))
+                        if include_blocked or (not d.blocked and not d.revoked)],
         })
     return out
 
@@ -40,7 +43,8 @@ def devices_view(session: Session, include_revoked: bool = True) -> list[dict]:
     q = select(Device).order_by(col(Device.revoked), col(Device.last_seen).desc())
     if not include_revoked:
         q = q.where(Device.revoked == False)  # noqa: E712
-    return [device_payload(d, people.get(d.person_uid)) for d in session.exec(q).all()]
+    return [device_payload(d, people.get(d.person_uid)) for d in session.exec(q).all()
+            if include_revoked or (not d.blocked and not (people.get(d.person_uid) and people[d.person_uid].blocked))]
 
 
 def unidentified_view(session: Session) -> list[dict]:
@@ -60,11 +64,14 @@ def approvals_view(session: Session, status: str | None = "pending") -> list[dic
 
 def status_view(session: Session) -> dict:
     people = session.exec(select(Person)).all()
-    devices = session.exec(select(Device).where(Device.revoked == False)).all()  # noqa: E712
+    blocked_people = {person.contact_uid for person in people if person.blocked}
+    devices = [d for d in session.exec(select(Device).where(Device.revoked == False, Device.blocked == False)).all()
+               if d.person_uid not in blocked_people]  # noqa: E712
+    active_people = {d.person_uid for d in devices}
     return {
-        "guests_home": sum(1 for p in people if p.home and not p.blocked),
-        "guests_home_names": sorted(p.display_name for p in people if p.home and not p.blocked),
-        "people": len(people),
+        "guests_home": sum(1 for p in people if p.home and not p.blocked and p.contact_uid in active_people),
+        "guests_home_names": sorted(p.display_name for p in people if p.home and not p.blocked and p.contact_uid in active_people),
+        "people": sum(1 for person in people if not person.blocked and person.contact_uid in active_people),
         "devices": len(devices),
         "devices_online": sum(1 for d in devices if d.online),
         "unidentified": len(session.exec(select(UnidentifiedDevice)).all()),

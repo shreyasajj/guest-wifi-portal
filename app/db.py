@@ -3,7 +3,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 from typing import Iterator
 
-from sqlalchemy import event, text
+from sqlalchemy import event, inspect, text
 from sqlmodel import Session, SQLModel, create_engine
 
 from . import models  # noqa: F401  (register tables)
@@ -25,6 +25,8 @@ def init_engine(url: str):
             cur.close()
     SQLModel.metadata.create_all(_engine)
     with _engine.begin() as conn:  # Computer/Tablet were folded into Other
+        if "blocked" not in {column["name"] for column in inspect(conn).get_columns("device")}:
+            conn.execute(text("ALTER TABLE device ADD COLUMN blocked BOOLEAN NOT NULL DEFAULT false"))
         conn.execute(text("UPDATE device SET type = 'other' WHERE type NOT IN ('phone', 'other')"))
     return _engine
 

@@ -165,7 +165,10 @@ async def test_etag_conflict_twice_grants_access_and_reports_error(services, ses
     assert "ETag" not in res.error  # no exception text in what the admin page shows
     assert session.get(ApprovalRequest, req.id).error == res.error
     fail = session.exec(select(AuditLog).where(AuditLog.action == "carddav_write_failed")).one()
-    assert fail.needs_review and "ETag" in fail.detail["error"]  # full error kept in the audit log
+    assert fail.needs_review
+    diagnostic = session.exec(select(AuditLog).where(AuditLog.target == fail.detail["error_reference"])).one()
+    assert "ETag" in diagnostic.detail["error"]
+    assert diagnostic.detail["step"] == "Save approved birthday to Nextcloud"
 
 
 def test_audit_keeps_personal_data_out_of_the_container_log(session, caplog):

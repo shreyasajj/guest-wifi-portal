@@ -17,8 +17,8 @@
     {% if p.blocked %}
     <button class="chip plain" hx-post="/admin/people/{{ p.person_uid }}/unblock" hx-target="#flash">Unblock</button>
     {% else %}
-    <button class="chip danger" hx-post="/admin/people/{{ p.person_uid }}/revoke" hx-target="#flash"
-      hx-confirm="Revoke all of {{ p.name }}'s devices and block future sign-ins?">Revoke person</button>
+    <button class="chip danger" hx-post="/admin/people/{{ p.person_uid }}/block" hx-target="#flash"
+      hx-confirm="Block {{ p.name }} and all their devices until you unblock them? Their records will be kept.">Block person</button>
     {% endif %}
   </td>
 </tr>

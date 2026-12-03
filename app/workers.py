@@ -2,19 +2,17 @@
 from __future__ import annotations
 
 import asyncio
-import logging
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
 from sqlmodel import Session, delete, select
 
 from .db import session_scope
+from .diagnostics import diagnostic_context, record_failure, set_step
 from .devices import device_payload
 from .events import audit
 from .models import Device, DeviceType, Event, Person, UnidentifiedDevice, utcnow
 from .opnsense import ArpEntry, CPSession, Lease
-
-log = logging.getLogger(__name__)
 
 
 # ============================================================== presence
@@ -53,7 +51,9 @@ def collect_sightings(arp: list[ArpEntry], leases: list[Lease], *, now_epoch: fl
 def apply_presence(session: Session, bus, seen: dict[str, Sighting], *, now: datetime, grace_seconds: int) -> list[str]:
     """Update device online state and person home/away. Returns the event types emitted."""
     emitted: list[str] = []
-    devices = session.exec(select(Device).where(Device.revoked == False)).all()  # noqa: E712
+    blocked_people = {p.contact_uid for p in session.exec(select(Person).where(Person.blocked == True)).all()}  # noqa: E712
+    devices = [d for d in session.exec(select(Device).where(Device.revoked == False, Device.blocked == False)).all()
+               if d.person_uid not in blocked_people]  # noqa: E712
     grace = timedelta(seconds=grace_seconds)
     for d in devices:
         s = seen.get(d.mac)
@@ -80,7 +80,7 @@ def apply_presence(session: Session, bus, seen: dict[str, Sighting], *, now: dat
         phone = session.exec(select(Device).where(Device.person_uid == p.contact_uid,
                                                   Device.type == DeviceType.phone.value,
                                                   Device.revoked == False)).first()  # noqa: E712
-        home = bool(phone and phone.online)
+        home = bool(phone and phone.online and not phone.blocked and not p.blocked)
         if home != p.home:
             p.home = home
             p.home_changed_at = now
@@ -97,8 +97,7 @@ def apply_presence(session: Session, bus, seen: dict[str, Sighting], *, now: dat
 @dataclass
 class ReconcilePlan:
     readd: set[str] = field(default_factory=set)          # authorized in DB, missing in OPNsense (readd mode)
-    revoke: set[str] = field(default_factory=set)         # authorized in DB, missing in OPNsense (revoke mode)
-    held: set[str] = field(default_factory=set)           # missing, but not acted on (see plan_reconcile)
+    revoke: set[str] = field(default_factory=set)         # missing in OPNsense: revoke access and delete locally
     remove: set[str] = field(default_factory=set)         # revoked in DB, still allowed
     disconnect: list[str] = field(default_factory=list)   # session ids of revoked devices
     unidentified: dict[str, dict] = field(default_factory=dict)  # mac -> {sources, ip, session_id}
@@ -107,8 +106,8 @@ class ReconcilePlan:
 def plan_reconcile(allowed: dict[str, set[str]], sessions: list[CPSession], devices: list[Device],
                    missing_action: str = "revoke") -> ReconcilePlan:
     plan = ReconcilePlan()
-    active = {d.mac for d in devices if not d.revoked}
-    revoked = {d.mac for d in devices if d.revoked}
+    active = {d.mac for d in devices if not d.revoked and not d.blocked}
+    revoked = {d.mac for d in devices if d.revoked or d.blocked}
     missing: set[str] = set()
     for source, macs in allowed.items():
         missing |= active - macs
@@ -129,12 +128,12 @@ def plan_reconcile(allowed: dict[str, set[str]], sessions: list[CPSession], devi
 
     if missing_action == "readd":
         plan.readd = missing
-    elif len(active) > 1 and missing == active:
-        # Every device vanished at once: that's a reset or restored zone, not you removing guests.
-        # Don't revoke everyone; leave it for a human to look at.
-        plan.held = missing
     else:
         plan.revoke = missing
+        # Clean up records marked revoked by earlier versions of the reconciler too.
+        allowed_macs = set().union(*allowed.values())
+        plan.revoke.update(d.mac for d in devices if d.revoked and not d.blocked
+                           and d.revoke_reason == "removed from OPNsense allowed MACs" and d.mac not in allowed_macs)
     return plan
 
 
@@ -144,35 +143,66 @@ async def run_reconcile(services) -> ReconcilePlan:
         # Read the DB before OPNsense. Registration writes to OPNsense first and the DB second,
         # so a device that is in this snapshot is already in the allowed list we read next.
         # The other order could revoke a guest who signed in between the two reads.
+        set_step("Read registered devices for reconciliation")
         devices = list(session.exec(select(Device)).all())
+        blocked_people = {p.contact_uid for p in session.exec(select(Person).where(Person.blocked == True)).all()}  # noqa: E712
+        blocked_macs = {d.mac for d in devices if d.blocked or d.person_uid in blocked_people}
+        # Repair older or partially enforced blocks before planning deletions or re-additions.
+        repaired = []
+        for device in devices:
+            if device.mac in blocked_macs and (not device.revoked or device.online):
+                device.revoked = True
+                device.revoked_at = utcnow()
+                device.revoke_reason = "device blocked" if device.blocked else "person blocked"
+                device.online = False
+                session.add(device)
+                repaired.append(device)
+        session.commit()
+        for device in repaired:
+            person = session.get(Person, device.person_uid) if device.person_uid else None
+            services.bus.publish(session, "device_revoked", device_payload(device, person))
+
+        def current_blocks() -> set[str]:
+            # Called after the network mutation lock is acquired: a stale snapshot must
+            # not clear a block that an admin saved while this worker was waiting.
+            session.expire_all()
+            owners = {p.contact_uid for p in session.exec(select(Person).where(Person.blocked == True)).all()}  # noqa: E712
+            return {d.mac for d in session.exec(select(Device)).all() if d.blocked or d.person_uid in owners}
+
+        set_step("Synchronize persistent internet blocks in OPNsense")
+        await access.sync_blocks(current_blocks)
+        set_step("Read allowed devices from OPNsense")
         allowed = await access.allowed()
+        set_step("Read active captive portal sessions")
         sessions = await access.sessions()
         plan = plan_reconcile(allowed, sessions, devices, services.settings.missing_mac_action)
 
         if plan.readd:
+            set_step("Restore missing network access")
             await access.allow(*sorted(plan.readd))
             audit(session, "reconciler_readd", detail={"macs": sorted(plan.readd)})
         for mac in sorted(plan.revoke):
             d = session.exec(select(Device).where(Device.mac == mac)).first()
             if d:
                 session.refresh(d)
-            if d and not d.revoked:  # an admin may have revoked it meanwhile
-                await services.devices.revoke_device(session, d, actor="system",
+            if d and not d.blocked and d.person_uid not in blocked_people and (
+                not d.revoked or d.revoke_reason == "removed from OPNsense allowed MACs"
+            ):
+                await services.devices.delete_device(session, d, actor="system",
                                                      reason="removed from OPNsense allowed MACs")
-        if plan.held:
-            log.warning("every authorized MAC is missing from OPNsense (%d); not revoking, check the zone",
-                        len(plan.held))
-            audit(session, "reconciler_all_missing", detail={"macs": sorted(plan.held)}, needs_review=True)
         if plan.remove:
+            set_step("Remove revoked devices from OPNsense")
             if access.use_zone:
                 await access.client.remove_allowed_macs(*plan.remove)
             if access.use_alias:
                 await access.client.remove_alias_macs(*plan.remove)
             audit(session, "reconciler_remove_revoked", detail={"macs": sorted(plan.remove)})
         for sid in plan.disconnect:
+            set_step("Disconnect revoked captive portal session")
             await access.client.disconnect_session(sid)
             audit(session, "reconciler_disconnect", target=sid)
 
+        set_step("Save unidentified devices")
         now = utcnow()
         existing = {u.mac: u for u in session.exec(select(UnidentifiedDevice)).all()}
         for mac, info in plan.unidentified.items():
@@ -224,13 +254,16 @@ class WorkerRunner:
     async def presence_tick(self) -> None:
         st = self.s.settings
         ifaces = st.guest_interface_list or None
+        set_step("Fetch guest ARP table for presence")
         arp = await self.s.opn.get_arp(ifaces)
         leases = []
         if st.dhcp_backend != "none":
+            set_step("Fetch DHCP leases for presence")
             try:
                 leases = await self.s.opn.get_leases(st.dhcp_backend, ifaces)
             except Exception as exc:  # noqa: BLE001 - leases are a secondary signal
-                log.warning("lease fetch failed: %s", exc)
+                record_failure(exc, settings=st, operation="Presence polling", step="Fetch DHCP leases for presence")
+        set_step("Update device and person presence")
         import time
         seen = collect_sightings(arp, leases, now_epoch=time.time(), recent_seconds=st.dhcp_recent_seconds,
                                  previous_lease_ends=self._lease_ends)
@@ -239,11 +272,14 @@ class WorkerRunner:
             apply_presence(session, self.s.bus, seen, now=utcnow(), grace_seconds=st.away_grace_seconds)
 
     async def expiry_tick(self) -> None:
+        set_step("Expire pending approval requests")
         with session_scope() as session:
             self.s.approvals.expire_due(session)
 
     async def housekeeping_tick(self) -> None:
+        set_step("Expire stale device access")
         await run_mac_expiry(self.s)
+        set_step("Prune old events")
         cutoff = utcnow() - timedelta(days=self.s.settings.event_retention_days)
         with session_scope() as session:
             session.exec(delete(Event).where(Event.at < cutoff))
@@ -252,12 +288,13 @@ class WorkerRunner:
     async def _loop(self, name: str, interval: int, fn) -> None:
         await asyncio.sleep(2)
         while True:
-            try:
-                await fn()
-            except asyncio.CancelledError:
-                raise
-            except Exception:  # noqa: BLE001
-                log.exception("worker %s failed", name)
+            with diagnostic_context(f"Background worker: {name}", settings=self.s.settings):
+                try:
+                    await fn()
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:  # noqa: BLE001
+                    record_failure(exc)
             await asyncio.sleep(interval)
 
     def start(self) -> None:

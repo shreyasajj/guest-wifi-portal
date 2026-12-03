@@ -5,12 +5,17 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, Request
+from fastapi.exception_handlers import http_exception_handler
 from fastapi.responses import RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.sessions import SessionMiddleware
 
+from .carddav import CardDAVError
 from .config import Settings, get_settings
 from .db import init_engine
+from .diagnostics import diagnostic_context, failure_response, set_step
+from .opnsense import OPNsenseError
 from .routes import admin, api, guest
 from .services import Services, build_services
 from .templating import set_site_name
@@ -58,11 +63,22 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
 
     @app.middleware("http")
     async def security_headers(request: Request, call_next):
-        resp: Response = await call_next(request)
+        operation = {
+            "/": "Open guest portal", "/login": "Guest sign-in", "/device": "Device registration",
+            "/waiting": "Wait for approval", "/waiting/status": "Check approval status",
+            "/captive-portal": "Captive portal status",
+        }.get(request.url.path, f"{request.method} {request.url.path}")
+        with diagnostic_context(operation, request=request, settings=st):
+            try:
+                resp: Response = await call_next(request)
+            except Exception as exc:
+                resp = failure_response(request, exc, status=503 if isinstance(exc, (CardDAVError, OPNsenseError)) else 500)
         resp.headers.setdefault("Content-Security-Policy", CSP)
         resp.headers.setdefault("X-Content-Type-Options", "nosniff")
         resp.headers.setdefault("Referrer-Policy", "same-origin")
         resp.headers.setdefault("X-Frame-Options", "DENY")
+        if request.url.path in {"/admin", "/admin/errors", "/admin/partials/errors"}:
+            resp.headers.setdefault("Cache-Control", "no-store")
         return resp
 
     app.add_middleware(SessionMiddleware, secret_key=st.secret_key, session_cookie="gw_session",
@@ -73,6 +89,14 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
         if request.headers.get("hx-request"):
             return Response(status_code=401, headers={"HX-Redirect": "/admin/login"})
         return RedirectResponse("/admin/login", status_code=303)
+
+    @app.exception_handler(StarletteHTTPException)
+    async def _http_error(request: Request, exc: StarletteHTTPException):
+        if exc.status_code == 403 and request.url.path in {"/login", "/device"}:
+            set_step("Validate session and form security")
+            return failure_response(request, exc, status=403,
+                                    message="Your session expired or the form could not be verified. Please sign in again.")
+        return await http_exception_handler(request, exc)
 
     app.mount("/static", StaticFiles(directory=str(Path(__file__).parent / "static")), name="static")
     app.include_router(admin.router)

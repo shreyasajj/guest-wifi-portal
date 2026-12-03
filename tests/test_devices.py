@@ -72,7 +72,7 @@ async def test_revoke_person_blocks_future_logins(services, session, opn):
     assert opn.allowed == [] and p.blocked
     with pytest.raises(PersonBlocked):
         await reg(services, session, NEW)
-    services.devices.unblock_person(session, p, actor="admin")
+    await services.devices.unblock_person(session, p, actor="admin")
     assert isinstance(await reg(services, session, NEW), Registered)
 
 
@@ -140,6 +140,6 @@ async def test_unblocking_frees_the_devices(services, session, opn):
     await reg(services, session, OLD)
     p = session.get(Person, "u1")
     await services.devices.revoke_person(session, p, actor="admin")
-    services.devices.unblock_person(session, p, actor="admin")
+    await services.devices.unblock_person(session, p, actor="admin")
     assert isinstance(await reg(services, session, OLD), Registered)
     assert opn.allowed == [OLD]
