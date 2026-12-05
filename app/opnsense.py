@@ -406,6 +406,10 @@ class OPNsenseClient:
             return True
 
 
+def _normalized(macs: Iterable[str]) -> set[str]:
+    return {m for m in (normalize_mac(x) for x in macs) if m}
+
+
 class AccessController:
     """Grants or removes access according to ACCESS_MODE (zone, alias or both)."""
 
@@ -414,6 +418,9 @@ class AccessController:
         self.use_zone = use_zone
         self.use_alias = use_alias
         self.blocked_client = blocked_client
+        # Records each successful write of the blocked alias (blocksync.SnapshotStore), so hand
+        # edits in OPNsense can be told apart from the portal's own changes.
+        self.block_snapshot = None
         self._block_lock = asyncio.Lock()
         self._block_apply_pending = True
 
@@ -432,6 +439,8 @@ class AccessController:
                 if not await self.blocked_client.add_alias_macs(*macs):
                     await self.blocked_client.reconfigure_alias()
                 self._block_apply_pending = False
+                if self.block_snapshot:
+                    self.block_snapshot.update(added=_normalized(macs))
             await self.remove(*macs)
             if self.blocked_client:
                 await self.clear_blocked_states(set(macs))
@@ -448,6 +457,14 @@ class AccessController:
                 if not await self.blocked_client.remove_alias_macs(*macs):
                     await self.blocked_client.reconfigure_alias()
                 self._block_apply_pending = False
+                if self.block_snapshot:
+                    self.block_snapshot.update(removed=_normalized(macs))
+
+    async def read_blocked_alias(self) -> tuple[set[str], set[str] | None]:
+        """The blocked alias and its snapshot, read together so no portal write falls in between."""
+        async with self._block_lock:
+            alias = await self.blocked_client.get_alias_macs()
+            return alias, self.block_snapshot.load() if self.block_snapshot else None
 
     async def sync_blocks(self, macs: set[str] | Callable[[], set[str]]) -> set[str] | None:
         """Make the blocked alias hold exactly `macs`; returns that set, or None without a blocked alias."""
@@ -464,6 +481,9 @@ class AccessController:
                 # Retry applying a previously saved alias if its earlier reconfigure failed.
                 await self.blocked_client.reconfigure_alias()
                 self._block_apply_pending = False
+            # Record the alias before clearing states: it is written even if that fails.
+            if self.block_snapshot:
+                self.block_snapshot.replace(macs)
             if macs:
                 await self.clear_blocked_states(macs)
             return macs

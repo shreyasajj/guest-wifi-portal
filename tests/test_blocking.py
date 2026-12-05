@@ -1,5 +1,6 @@
 """A block revokes access and presence while retaining the local deny decision."""
 
+import asyncio
 import sqlite3
 
 import pytest
@@ -388,17 +389,20 @@ async def test_dashboard_block_during_reconcile_is_not_read_as_hand_removal(alia
     await run_reconcile(alias_mode)
     client = alias_mode.access.blocked_client
     original = client.get_alias_macs
-    calls = []
+    admin = []
 
-    async def read_then_admin_blocks():
+    async def read_while_admin_blocks():
         macs = await original()
-        if not calls:
-            calls.append(1)
-            await alias_mode.devices.block_device(session, other, actor="admin")
+        if not admin:
+            # The admin clicks Block while the reconciler holds the alias read: the DB commit lands
+            # at once, the alias write waits for the block lock.
+            admin.append(asyncio.create_task(alias_mode.devices.block_device(session, other, actor="admin")))
+            await asyncio.sleep(0)
         return macs
 
-    monkeypatch.setattr(client, "get_alias_macs", read_then_admin_blocks)
+    monkeypatch.setattr(client, "get_alias_macs", read_while_admin_blocks)
     await run_reconcile(alias_mode)
+    await admin[0]
     monkeypatch.setattr(client, "get_alias_macs", original)
     await run_reconcile(alias_mode)
     session.expire_all()
@@ -440,3 +444,75 @@ def test_unidentified_page_marks_hand_blocked_macs(admin_client, session):
     assert '<span class="pill bad">Blocked in OPNsense</span>' in html
     assert '<span class="pill off">alias</span>' in html
     assert "from OPNsense, remove its block and disconnect it?" in html
+
+
+async def block_three(services, session):
+    for mac in (A, B, C):
+        device = await register(services, session, mac, DeviceType.other)
+        await services.devices.block_device(session, device, actor="admin")
+    await run_reconcile(services)
+
+
+def device_by_mac(session, mac):
+    session.expire_all()
+    return session.exec(select(Device).where(Device.mac == mac)).one()
+
+
+async def test_guest_cannot_sign_in_on_a_mac_blocked_by_hand(alias_mode, session, opn):
+    await hand_block_unknown(alias_mode, opn)
+    with pytest.raises(DeviceBlocked):
+        await register(alias_mode, session, X, DeviceType.other)
+    await run_reconcile(alias_mode)
+    assert opn.blocked_alias == [X] and X not in opn.alias
+
+
+async def test_dashboard_unblocks_do_not_trip_the_wipe_guard(alias_mode, session, opn):
+    await block_three(alias_mode, session)
+    for mac in (A, B):
+        await alias_mode.devices.unblock_device(session, device_by_mac(session, mac), actor="admin")
+    await run_reconcile(alias_mode)
+    assert audits(session, "block_alias_restored") == []
+    assert opn.blocked_alias == [C]
+
+
+async def test_hand_removal_next_to_a_dashboard_unblock_is_honoured(alias_mode, session, opn):
+    await block_three(alias_mode, session)
+    await alias_mode.devices.unblock_device(session, device_by_mac(session, A), actor="admin")
+    opn.blocked_alias = [C]  # B removed by hand in OPNsense in the same interval
+    await run_reconcile(alias_mode)
+    assert not device_by_mac(session, B).blocked
+    assert opn.blocked_alias == [C]
+
+
+async def test_reblock_whose_enforcement_failed_is_not_undone(alias_mode, session, opn, monkeypatch):
+    device = await register(alias_mode, session)
+    await alias_mode.devices.block_device(session, device, actor="admin")
+    await run_reconcile(alias_mode)
+    await alias_mode.devices.unblock_device(session, device, actor="admin")
+    client = alias_mode.access.blocked_client
+    original = client.add_alias_macs
+
+    async def unavailable(*macs):
+        raise OPNsenseError("network unavailable")
+
+    monkeypatch.setattr(client, "add_alias_macs", unavailable)
+    with pytest.raises(OPNsenseError):
+        await alias_mode.devices.block_device(session, device, actor="admin")
+    monkeypatch.setattr(client, "add_alias_macs", original)
+    await run_reconcile(alias_mode)
+    assert device_by_mac(session, A).blocked
+    assert opn.blocked_alias == [A]
+
+
+async def test_snapshot_is_saved_even_when_clearing_states_fails(alias_mode, session, opn, monkeypatch):
+    device = await register(alias_mode, session)
+    await alias_mode.devices.block_device(session, device, actor="admin")
+
+    async def unavailable(macs):
+        raise OPNsenseError("kill_states not permitted")
+
+    monkeypatch.setattr(alias_mode.access, "clear_blocked_states", unavailable)
+    with pytest.raises(OPNsenseError):
+        await run_reconcile(alias_mode)
+    session.expire_all()
+    assert session.get(AliasSnapshot, "blocked").macs == {A}

@@ -42,9 +42,13 @@ def blocked_owner(session: Session, mac: str) -> Person | None:
     return owner if owner is not None and owner.blocked else None
 
 
-def device_is_blocked(session: Session, mac: str) -> bool:
+def device_is_blocked(session: Session, mac: str, *, include_hand_blocks: bool = True) -> bool:
+    """Blocked directly, through its person, or (an unknown MAC) added to the blocked alias by hand."""
     device = session.exec(select(Device).where(Device.mac == mac)).first()
-    return bool(device and device.blocked) or blocked_owner(session, mac) is not None
+    if bool(device and device.blocked) or blocked_owner(session, mac) is not None:
+        return True
+    unknown = session.get(UnidentifiedDevice, mac) if include_hand_blocks else None
+    return bool(unknown and has_blocked_source(unknown))
 
 
 @dataclass
@@ -114,10 +118,14 @@ class DeviceService:
         user_agent: str | None,
         replace_phone: bool = False,
         actor: str = "guest",
+        adopting_hand_block: bool = False,
     ) -> Registered | PhoneConflict:
+        """`adopting_hand_block`: an admin adopts a MAC blocked by hand in OPNsense; `adopt` blocks the
+        new device right after, so the hand block must not refuse the registration."""
         set_step("Check device ownership and save contact")
         owner = blocked_owner(session, mac)
-        if device_is_blocked(session, mac):
+        include_hand_blocks = not adopting_hand_block
+        if device_is_blocked(session, mac, include_hand_blocks=include_hand_blocks):
             raise DeviceBlocked(mac, owner)
         person = upsert_person(session, contact)
         if person.blocked:
@@ -148,7 +156,7 @@ class DeviceService:
         # A block can be saved while the network call is in flight. Read it in a fresh
         # session so a verified browser cannot reauthorize a newly blocked device/person.
         with session_scope() as check:
-            blocked_device = device_is_blocked(check, mac)
+            blocked_device = device_is_blocked(check, mac, include_hand_blocks=include_hand_blocks)
             blocked_person = check.get(Person, contact.uid)
             person_blocked = bool(blocked_person and blocked_person.blocked)
         if blocked_device or person_blocked:
@@ -363,6 +371,7 @@ class DeviceService:
             user_agent=None,
             replace_phone=True,
             actor=actor,
+            adopting_hand_block=was_blocked,
         )
         assert isinstance(result, Registered)
         audit(session, "device_adopted", actor=actor, target=mac, detail={"person": contact.uid})

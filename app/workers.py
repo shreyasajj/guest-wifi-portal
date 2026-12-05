@@ -8,7 +8,7 @@ from datetime import datetime, timedelta
 
 from sqlmodel import Session, delete, select
 
-from .blocksync import BLOCKED_SOURCE, apply_hand_edits, blocked_unidentified, save_snapshot
+from .blocksync import BLOCKED_SOURCE, apply_hand_edits, blocked_unidentified
 from .db import session_scope
 from .devices import device_payload
 from .diagnostics import diagnostic_context, record_failure, set_step
@@ -199,8 +199,6 @@ async def run_reconcile(services) -> ReconcilePlan:
 
         set_step("Synchronize persistent internet blocks in OPNsense")
         written = await access.sync_blocks(current_blocks)
-        if written is not None:
-            save_snapshot(session, written)
         set_step("Read allowed devices from OPNsense")
         allowed = await access.allowed()
         set_step("Read active captive portal sessions")

@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 
 from sqlmodel import Session, select
 
+from .db import session_scope
 from .diagnostics import set_step
 from .events import audit
 from .models import AliasSnapshot, Device, Person, UnidentifiedDevice, utcnow
@@ -55,8 +56,9 @@ def plan_block_sync(
     added = alias - snapshot - blocked
     plan.added_known = added & known
     plan.added_unknown = added - known
-    removed = snapshot - alias
-    if blocked and is_wipe(removed, snapshot):
+    # Only MACs still blocked in the DB count; the portal's own unblocks have already left the snapshot.
+    removed = (snapshot - alias) & blocked
+    if is_wipe(removed, snapshot):
         plan.wipe = True
         return plan
     plan.removed_direct = removed & device_blocked
@@ -80,17 +82,16 @@ async def apply_hand_edits(services, session: Session) -> BlockSyncPlan | None:
     client = services.access.blocked_client
     if client is None:
         return None
-    # Read the alias before the database: a block saved in between is then already in the DB and is
-    # not mistaken for a MAC removed by hand.
+    # Read the alias and its snapshot together under the block lock, then the database: a block saved
+    # in between is then already in the DB and is not mistaken for a MAC removed by hand.
     set_step("Read the blocked-MAC alias")
-    alias = await client.get_alias_macs()
+    alias, snapshot = await services.access.read_blocked_alias()
     session.expire_all()
-    row = session.get(AliasSnapshot, SNAPSHOT_NAME)
     devices = {d.mac: d for d in session.exec(select(Device)).all()}
     owners = {p.contact_uid for p in session.exec(select(Person).where(Person.blocked == True)).all()}
     plan = plan_block_sync(
         alias,
-        row.macs if row else None,
+        snapshot,
         device_blocked={m for m, d in devices.items() if d.blocked},
         person_blocked={m for m, d in devices.items() if d.person_uid in owners},
         unidentified_blocked=blocked_unidentified(session),
@@ -141,16 +142,37 @@ async def apply_hand_edits(services, session: Session) -> BlockSyncPlan | None:
             actor=OPNSENSE_ACTOR,
             needs_review=True,
             detail={
-                "removed": sorted((row.macs if row else set()) - alias),
+                "removed": sorted((snapshot or set()) - alias),
                 "reason": "most of the blocked alias vanished at once; restored from the dashboard",
             },
         )
     return plan
 
 
-def save_snapshot(session: Session, macs: set[str]) -> None:
-    row = session.get(AliasSnapshot, SNAPSHOT_NAME) or AliasSnapshot(name=SNAPSHOT_NAME)
-    row.macs_json = json.dumps(sorted(macs))
-    row.updated_at = utcnow()
-    session.add(row)
-    session.commit()
+class SnapshotStore:
+    """Keeps the stored snapshot in step with every write the portal makes to the blocked alias.
+
+    AccessController calls it under its block lock right after each successful alias write, so the
+    snapshot always equals the alias minus hand edits made in OPNsense since."""
+
+    def load(self) -> set[str] | None:
+        with session_scope() as session:
+            row = session.get(AliasSnapshot, SNAPSHOT_NAME)
+            return row.macs if row else None
+
+    def replace(self, macs: set[str]) -> None:
+        self._save(set(macs))
+
+    def update(self, *, added: set[str] = frozenset(), removed: set[str] = frozenset()) -> None:
+        """Apply the portal's own block/unblock. Before the first sync there is nothing to update."""
+        current = self.load()
+        if current is not None:
+            self._save((current | set(added)) - set(removed))
+
+    def _save(self, macs: set[str]) -> None:
+        with session_scope() as session:
+            row = session.get(AliasSnapshot, SNAPSHOT_NAME) or AliasSnapshot(name=SNAPSHOT_NAME)
+            row.macs_json = json.dumps(sorted(macs))
+            row.updated_at = utcnow()
+            session.add(row)
+            session.commit()

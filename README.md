@@ -424,12 +424,12 @@ Removing an authorized MAC alone does **not** cut internet in the recommended `a
 
 The portal adds restricted devices to the deny alias, removes their authorized access, and clears firewall states for their current IPv4/IPv6 neighbor addresses. Reconciliation removes blocked MACs re-added to an allowed list.
 
-**The deny alias works both ways.** You can block and unblock in OPNsense as well as in the dashboard. The reconciler (every `RECONCILE_SECONDS`) compares the alias with what it wrote last time:
+**The deny alias works both ways.** You can block and unblock in OPNsense as well as in the dashboard. The reconciler (every `RECONCILE_SECONDS`) compares the alias with its own last write (block, unblock or sync), so only your edits in OPNsense count as hand edits:
 
 | You do this in OPNsense | The dashboard does this |
 |---|---|
 | Add a MAC the portal knows | Blocks that device (audit actor `opnsense`) |
-| Add a MAC the portal doesn't know | Lists it under **Unidentified** as **Blocked in OPNsense**. **Adopt** keeps it blocked; **Remove** lifts the block. |
+| Add a MAC the portal doesn't know | Lists it under **Unidentified** as **Blocked in OPNsense**; a guest can't sign in on it. **Adopt** keeps it blocked; **Remove** lifts the block. |
 | Remove a blocked device's MAC | Unblocks the device. Like an unblock in the dashboard, it does not grant access back; the guest signs in again. |
 | Remove a MAC whose **person** is blocked | Puts it back (a person block covers all their devices) and logs `person_block_reapplied`. Unblock the person instead. |
 | Remove most of the alias at once (at least 2 MACs and more than half of it) | Treats it as an accident: restores the alias and flags `block_alias_restored` for review in the audit log. |
