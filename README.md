@@ -395,7 +395,7 @@ Changes to `docker-compose.yml` itself aren't picked up by the timer. After edit
 | Worker | Interval | What it does |
 |---|---|---|
 | Presence | `PRESENCE_POLL_SECONDS` (30 s) | ARP on the guest interface plus recently renewed DHCP leases. A device is online immediately and offline after `AWAY_GRACE_SECONDS` (5 min). A person is home while their phone is online. |
-| Reconciler | `RECONCILE_SECONDS` (60 s) | Deletes registered devices whose MAC you removed from OPNsense (see below), removes revoked ones, disconnects sessions of revoked devices, and lists unknown MACs/sessions as **Unidentified**. |
+| Reconciler | `RECONCILE_SECONDS` (60 s) | Deletes registered devices whose MAC you removed from OPNsense (see below), removes revoked ones, disconnects sessions of revoked devices, lists unknown MACs/sessions as **Unidentified**, and syncs the blocked-MAC alias both ways (see [Internet blocking](#internet-blocking-when-guests-have-internet-before-sign-in)). |
 | Approval expiry | 5 s | Marks pending requests past `expires_at` as expired. The guest sees "Couldn't connect, try again later." |
 | Housekeeping | 1 h | Prunes old events. If `MAC_EXPIRY_DAYS` is above 0, also revokes devices not seen for that many days (off by default). |
 
@@ -417,12 +417,24 @@ Changes to `docker-compose.yml` itself aren't picked up by the timer. After edit
 
 Removing an authorized MAC alone does **not** cut internet in the recommended `alias`/`both` setup: the guest internet allow rule still matches. Configure the deny path once:
 
-1. In **Firewall > Aliases**, create an empty **MAC address** alias named `GUEST_BLOCKED_MACS`. Use a dedicated alias; the portal manages its entire contents.
+1. In **Firewall > Aliases**, create an empty **MAC address** alias named `GUEST_BLOCKED_MACS`. Use a dedicated alias: the portal keeps it in sync with the dashboard (see below).
 2. On **Firewall > Rules > GUEST**, add a **Block** rule for **IPv4+IPv6**, any protocol, source `GUEST_BLOCKED_MACS`, destination **any**. Place it below the DNS and portal-access passes, but above every extra-access and internet allow rule. Apply the rule. Blocked guests can still reach DNS and this portal, but not the internet through those later rules.
 3. Set `OPNSENSE_BLOCKED_ALIAS_NAME=GUEST_BLOCKED_MACS` in `.env` and recreate the container. This alias must differ from `OPNSENSE_ALIAS_NAME`.
 4. Grant the portal API user access to alias editing/reconfiguration, `diagnostics/interface/get_arp`, `diagnostics/interface/get_ndp`, and `diagnostics/firewall/kill_states`.
 
-The portal adds restricted devices to the deny alias, removes their authorized access, and clears firewall states for their current IPv4/IPv6 neighbor addresses. Reconciliation repairs a deny alias cleared by hand and removes blocked MACs re-added to an allowed list. If the deny alias is unconfigured in `alias`/`both` mode, the admin UI shows a setup banner and block requests report that network enforcement is incomplete; the local block is still retained. In a classic enforced captive portal (`ACCESS_MODE=zone`), removing allowed MACs and disconnecting sessions denies internet without this extra alias.
+The portal adds restricted devices to the deny alias, removes their authorized access, and clears firewall states for their current IPv4/IPv6 neighbor addresses. Reconciliation removes blocked MACs re-added to an allowed list.
+
+**The deny alias works both ways.** You can block and unblock in OPNsense as well as in the dashboard. The reconciler (every `RECONCILE_SECONDS`) compares the alias with what it wrote last time:
+
+| You do this in OPNsense | The dashboard does this |
+|---|---|
+| Add a MAC the portal knows | Blocks that device (audit actor `opnsense`) |
+| Add a MAC the portal doesn't know | Lists it under **Unidentified** as **Blocked in OPNsense**. **Adopt** keeps it blocked; **Remove** lifts the block. |
+| Remove a blocked device's MAC | Unblocks the device. Like an unblock in the dashboard, it does not grant access back; the guest signs in again. |
+| Remove a MAC whose **person** is blocked | Puts it back (a person block covers all their devices) and logs `person_block_reapplied`. Unblock the person instead. |
+| Remove most of the alias at once (at least 2 MACs and more than half of it) | Treats it as an accident: restores the alias and flags `block_alias_restored` for review in the audit log. |
+
+On the first run after an upgrade, the dashboard's blocks win and become the starting point. If the deny alias is unconfigured in `alias`/`both` mode, the admin UI shows a setup banner and block requests report that network enforcement is incomplete; the local block is still retained. In a classic enforced captive portal (`ACCESS_MODE=zone`), removing allowed MACs and disconnecting sessions denies internet without this extra alias.
 
 MAC aliases are resolved through neighbor tables, and existing states matter when changing rules; see the [OPNsense alias documentation](https://docs.opnsense.org/manual/aliases.html) and the [documented diagnostics API](https://docs.opnsense.org/development/api/core/diagnostics.html). This is a block on known device MACs. A device on an internet-before-sign-in network cannot be associated with a person until it identifies itself; use an enforced captive portal if every unknown/new MAC must be denied internet until sign-in. Blocked devices can still appear in OPNsense ARP/DHCP discovery while connected to Wi-Fi; they are removed from the authorized lists and active captive portal sessions.
 
