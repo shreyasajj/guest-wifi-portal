@@ -128,21 +128,28 @@ async def apply_hand_edits(services, session: Session) -> BlockSyncPlan | None:
             session.delete(unknown)
         session.commit()
         audit(session, "unidentified_unblocked", actor=OPNSENSE_ACTOR, target=mac)
-    if plan.removed_person:
+    # A device blocked directly whose person is blocked too loses its own block, but the person block
+    # keeps the MAC in the alias: explain that as well.
+    reapplied = plan.removed_person | {m for m in plan.removed_direct if devices[m].person_uid in owners}
+    if reapplied:
         audit(
             session,
             "person_block_reapplied",
             actor=OPNSENSE_ACTOR,
-            detail={"macs": sorted(plan.removed_person), "reason": "the owner is blocked; unblock the person instead"},
+            detail={"macs": sorted(reapplied), "reason": "the owner is blocked; unblock the person instead"},
         )
-    if plan.wipe:
+    store = services.access.block_snapshot
+    wiped = frozenset((snapshot or set()) - alias)
+    if plan.wipe and (store is None or store.reported_wipe != wiped):
+        if store is not None:
+            store.reported_wipe = wiped  # until the restore is written, the same wipe is not reported again
         audit(
             session,
             "block_alias_restored",
             actor=OPNSENSE_ACTOR,
             needs_review=True,
             detail={
-                "removed": sorted((snapshot or set()) - alias),
+                "removed": sorted(wiped),
                 "reason": "most of the blocked alias vanished at once; restored from the dashboard",
             },
         )
@@ -155,6 +162,9 @@ class SnapshotStore:
     AccessController calls it under its block lock right after each successful alias write, so the
     snapshot always equals the alias minus hand edits made in OPNsense since."""
 
+    def __init__(self) -> None:
+        self.reported_wipe: frozenset[str] | None = None
+
     def load(self) -> set[str] | None:
         with session_scope() as session:
             row = session.get(AliasSnapshot, SNAPSHOT_NAME)
@@ -162,6 +172,7 @@ class SnapshotStore:
 
     def replace(self, macs: set[str]) -> None:
         self._save(set(macs))
+        self.reported_wipe = None
 
     def update(self, *, added: set[str] = frozenset(), removed: set[str] = frozenset()) -> None:
         """Apply the portal's own block/unblock. Before the first sync there is nothing to update."""

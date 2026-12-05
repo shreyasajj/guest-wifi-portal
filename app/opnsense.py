@@ -102,8 +102,11 @@ def parse_list_field(value: Any) -> list[str]:
     return [p.strip() for p in parts if p and p.strip()]
 
 
-def _allowed_macs(data: Any, section: str, field: str) -> set[str]:
-    """A malformed response must never look like an intentionally emptied allowed list."""
+def _allowed_macs(data: Any, section: str, field: str, invalid: set[str] | None = None) -> set[str]:
+    """A malformed response must never look like an intentionally emptied allowed list.
+
+    With `invalid`, entries that are not MAC addresses (typos in a hand-edited alias) are collected
+    there and skipped instead of failing the whole read."""
     values = data.get(section) if isinstance(data, dict) else None
     if not isinstance(values, dict) or field not in values:
         raise OPNsenseError(f"Invalid allowed-MAC response: missing {section}.{field}")
@@ -113,6 +116,9 @@ def _allowed_macs(data: Any, section: str, field: str) -> set[str]:
     macs = set()
     for value in parse_list_field(raw):
         mac = normalize_mac(value)
+        if not mac and invalid is not None:
+            invalid.add(value)
+            continue
         if not mac:
             raise OPNsenseError(f"Invalid MAC address in {section}.{field}")
         macs.add(mac)
@@ -163,6 +169,10 @@ class OPNsenseClient:
         )
         self._zone_uuid: str | None = None
         self._alias_uuid: str | None = None
+        # Entries of the alias that are not MAC addresses, as of the last read, and those already
+        # reported in the audit log.
+        self.invalid_alias_entries: set[str] = set()
+        self.reported_invalid_entries: set[str] = set()
         self._zone_lock = asyncio.Lock()
         self._alias_lock = asyncio.Lock()
 
@@ -373,7 +383,10 @@ class OPNsenseClient:
     async def get_alias_macs(self) -> set[str]:
         uuid = await self.alias_uuid()
         data = await self._get(f"firewall/alias/get_item/{uuid}")
-        return _allowed_macs(data, "alias", "content")
+        invalid: set[str] = set()
+        macs = _allowed_macs(data, "alias", "content", invalid)
+        self.invalid_alias_entries = invalid
+        return macs
 
     async def _write_alias_macs(self, macs: Iterable[str]) -> None:
         uuid = await self.alias_uuid()

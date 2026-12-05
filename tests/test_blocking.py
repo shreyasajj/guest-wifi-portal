@@ -2,6 +2,7 @@
 
 import asyncio
 import sqlite3
+import warnings
 
 import pytest
 from sqlmodel import Session, select
@@ -516,3 +517,81 @@ async def test_snapshot_is_saved_even_when_clearing_states_fails(alias_mode, ses
         await run_reconcile(alias_mode)
     session.expire_all()
     assert session.get(AliasSnapshot, "blocked").macs == {A}
+
+
+async def test_remove_unidentified_survives_a_concurrent_reconcile(alias_mode, session, opn, monkeypatch):
+    await hand_block_unknown(alias_mode, opn)
+    session.get(UnidentifiedDevice, X)  # the admin's request has the row loaded
+    original = alias_mode.access.unblock
+
+    async def unblock_while_reconciler_runs(*macs):
+        await original(*macs)
+        from app.db import session_scope
+
+        with session_scope() as other:  # the reconciler forgets the row in its own session
+            other.delete(other.get(UnidentifiedDevice, X))
+            other.commit()
+
+    monkeypatch.setattr(alias_mode.access, "unblock", unblock_while_reconciler_runs)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")  # SQLAlchemy warns when it deletes a row that is already gone
+        await alias_mode.devices.remove_unidentified(session, X, actor="admin")
+    session.expire_all()
+    assert session.get(UnidentifiedDevice, X) is None
+    assert [a.actor for a in audits(session, "unidentified_removed")] == ["admin"]
+
+
+async def test_malformed_entry_in_blocked_alias_is_skipped_and_reported_once(alias_mode, session, opn):
+    device = await register(alias_mode, session)
+    await run_reconcile(alias_mode)
+    opn.blocked_alias = ["aa:bb:cc:00:00", A]  # a typo next to a real hand block
+    await run_reconcile(alias_mode)
+    await run_reconcile(alias_mode)
+    session.expire_all()
+    assert session.get(Device, device.id).blocked
+    flagged = audits(session, "alias_entry_invalid")
+    assert len(flagged) == 1 and flagged[0].needs_review and flagged[0].target == "aa:bb:cc:00:00"
+
+
+async def test_malformed_entry_in_allowed_alias_does_not_stop_reconciling(alias_mode, session, opn):
+    await register(alias_mode, session)
+    opn.alias = [A, "not-a-mac", X]
+    plan = await run_reconcile(alias_mode)
+    assert X in plan.unidentified
+    assert [a.target for a in audits(session, "alias_entry_invalid")] == ["not-a-mac"]
+
+
+async def test_hand_removal_of_device_with_blocked_person_is_explained(alias_mode, session, opn):
+    device = await register(alias_mode, session)
+    await alias_mode.devices.block_device(session, device, actor="admin")
+    await alias_mode.devices.revoke_person(session, session.get(Person, "u1"), actor="admin")
+    await run_reconcile(alias_mode)
+    opn.blocked_alias = []
+    await run_reconcile(alias_mode)
+    session.expire_all()
+    assert not session.get(Device, device.id).blocked  # the device-level block is lifted
+    assert opn.blocked_alias == [A]  # the person block keeps the MAC in the alias
+    notes = audits(session, "person_block_reapplied")
+    assert len(notes) == 1 and notes[0].detail["macs"] == [A]
+
+
+async def test_failing_restore_is_reported_once(alias_mode, session, opn, monkeypatch):
+    await block_three(alias_mode, session)
+    opn.blocked_alias = []
+    client = alias_mode.access.blocked_client
+    original = client._write_alias_macs
+
+    async def unavailable(macs):
+        raise OPNsenseError("alias write refused")
+
+    monkeypatch.setattr(client, "_write_alias_macs", unavailable)
+    for _ in range(3):
+        with pytest.raises(OPNsenseError):
+            await run_reconcile(alias_mode)
+    assert len(audits(session, "block_alias_restored")) == 1
+    monkeypatch.setattr(client, "_write_alias_macs", original)
+    await run_reconcile(alias_mode)
+    assert sorted(opn.blocked_alias) == [A, B, C]
+    opn.blocked_alias = []  # a new wipe after a successful restore is reported again
+    await run_reconcile(alias_mode)
+    assert len(audits(session, "block_alias_restored")) == 2

@@ -162,6 +162,23 @@ def plan_reconcile(
     return plan
 
 
+def report_invalid_alias_entries(services, session: Session) -> None:
+    """Audit, once each, alias entries that are not MAC addresses. They are skipped, so a typo in a
+    hand-edited alias does not stop reconciling, and they are dropped at the portal's next write."""
+    for client in (services.access.client, services.access.blocked_client):
+        if client is None:
+            continue
+        for entry in sorted(client.invalid_alias_entries - client.reported_invalid_entries):
+            audit(
+                session,
+                "alias_entry_invalid",
+                target=entry,
+                needs_review=True,
+                detail={"alias": client.alias_name, "reason": "not a MAC address; ignored. Fix or remove it in OPNsense"},
+            )
+        client.reported_invalid_entries = set(client.invalid_alias_entries)
+
+
 async def run_reconcile(services) -> ReconcilePlan:
     access = services.access
     with session_scope() as session:
@@ -201,6 +218,7 @@ async def run_reconcile(services) -> ReconcilePlan:
         written = await access.sync_blocks(current_blocks)
         set_step("Read allowed devices from OPNsense")
         allowed = await access.allowed()
+        report_invalid_alias_entries(services, session)
         set_step("Read active captive portal sessions")
         sessions = await access.sessions()
         plan = plan_reconcile(allowed, sessions, devices, services.settings.missing_mac_action)

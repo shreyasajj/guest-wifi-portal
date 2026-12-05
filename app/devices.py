@@ -6,7 +6,7 @@ import json
 import logging
 from dataclasses import dataclass
 
-from sqlmodel import Session, select
+from sqlmodel import Session, delete, select
 
 from .blocksync import has_blocked_source
 from .db import session_scope
@@ -387,7 +387,7 @@ class DeviceService:
             set_step("Remove unidentified device from the blocked alias")
             await self.access.unblock(mac)
         set_step("Remove unidentified device from the database")
-        if row:
-            session.delete(row)
-            session.commit()
+        # The reconciler may have forgotten the row while the OPNsense calls ran.
+        session.exec(delete(UnidentifiedDevice).where(UnidentifiedDevice.mac == mac))
+        session.commit()
         audit(session, "unidentified_removed", actor=actor, target=mac)
