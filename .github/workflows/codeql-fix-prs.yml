@@ -1,0 +1,23 @@
+# .github/workflows/codeql-fix-prs.yml: once a day, and on demand, opens one pull request per open
+# CodeQL alert with GitHub's Autofix patch, or an issue when no fix is possible. These pull requests
+# are never auto-merged: review and merge them yourself.
+#
+# Before use: store CI_APP_ID and CI_APP_PRIVATE_KEY as Actions secrets.
+# Needs CodeQL code scanning (default or advanced setup), so public repositories only.
+name: CodeQL fix PRs
+
+on:
+  schedule:
+    - cron: "17 5 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  codeql-fix-prs:
+    permissions:
+      contents: read
+    uses: shreyasajj/ci/.github/workflows/codeql-fix-prs.yml@latest
+    secrets:
+      app-id: ${{ secrets.CI_APP_ID }}
+      app-private-key: ${{ secrets.CI_APP_PRIVATE_KEY }}

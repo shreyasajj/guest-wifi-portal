@@ -45,11 +45,11 @@ All names, numbers and addresses in the screenshots are made-up demo data.
 
 ```
 app/             FastAPI app: guest pages, admin UI, REST + SSE API, background workers
-tests/           98 tests with mocked OPNsense and CardDAV
+tests/           171 tests with mocked OPNsense and CardDAV
 deploy/          auto-update timer for the server
 docs/            screenshots
 scripts/         demo server and screenshot generator
-.github/         CI: tests on every PR, image published to GHCR on every push to main; branch-protection ruleset
+.github/         CI from the shared shreyasajj/ci workflows: lint, tests, coverage, image on GHCR per release
 docker-compose.yml
 .env.example
 ```
@@ -332,16 +332,19 @@ To build from your checkout instead of pulling: `docker compose -f docker-compos
 ### GitHub, CI and automatic deploys
 
 ```
-pull request ──> CI: tests · Docker build + smoke test ──> "CI passed" (required to merge)
-merge to main ─> CI again ──> release vX.Y.Z + image :latest, :X.Y.Z, :sha-xxxxxxx on GHCR
+pull request ──> CI: lint · tests + coverage · Docker build + smoke test ──> "report / CI passed" (required to merge)
+merge to main ─> CI again ──> image :latest, :X.Y.Z, :sha-xxxxxxx on GHCR + release vX.Y.Z
 server ────────> deploy/update.sh every 5 min: pull, restart only if the image changed
 ```
 
+CI uses the shared workflows from [shreyasajj/ci](https://github.com/shreyasajj/ci) at `@latest` ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)). Each run's summary page has a lint table, a test table and a coverage table.
+
 **Dependency updates and releases (already set up):**
 
-- **Dependabot** (`.github/dependabot.yml`) opens PRs every Monday for Python packages (minor and patch grouped into one PR), GitHub Actions and the Docker base image. Security updates are on too, so a vulnerable dependency gets a PR as soon as an advisory is published.
-- **Auto-merge:** on a Dependabot PR, the **Merge Dependabot PR** job runs after **CI passed** and merges it. If `main` moved on in the meantime, it comments `@dependabot rebase`, CI runs again on the rebased PR, and it merges after that. A Dependabot PR that fails CI stays open for you to look at.
-- **Releases:** every merge to `main` (yours or Dependabot's) creates a GitHub release with notes generated from the merged PRs, and pushes the image as `:latest` and `:X.Y.Z`. The version bumps the patch number. For a minor or major release: **Actions > CI > Run workflow**, pick `minor` or `major`.
+- **Dependabot** (`.github/dependabot.yml`) opens grouped PRs weekly for Python packages, GitHub Actions and the Docker base image, after a 7-day cooldown. Security updates are not delayed.
+- **Auto-merge:** `.github/workflows/automerge.yml` turns on auto-merge for every Dependabot PR; GitHub merges it once **report / CI passed** is green. A Dependabot PR that fails CI stays open for you to look at.
+- **Releases:** every push to `main` that passes CI is released. The version comes from the commit messages since the last tag (conventional commits): `feat:` bumps the minor, `feat!:` or a `BREAKING CHANGE:` footer the major, anything else the patch. The image is pushed as `:latest`, `:X.Y.Z` and `:sha-xxxxxxx`, then the GitHub release `vX.Y.Z` is created.
+- **CodeQL fix PRs:** once a day, `.github/workflows/codeql-fix-prs.yml` opens a PR with GitHub's Autofix patch for each open CodeQL alert. These are never auto-merged.
 - The Python version in the Docker image stays on 3.12 until you change it. Dependabot ignores Python minor-version bumps of the base image because the tests run on 3.12.
 
 The server's timer pulls `:latest`, so a merged Dependabot PR is live within about 10 minutes.
@@ -355,17 +358,11 @@ gh repo create guest-wifi-portal --private --source . --push
 
 `.env` is in `.gitignore`. Check `git status` before the first commit anyway.
 
-**2. Block merges unless CI passes:**
-
-```bash
-.github/protect-main.sh shreyasajj/guest-wifi-portal
-```
-
-This creates a ruleset (`.github/ruleset-main.json`) on `main`: changes must go through a pull request, the **CI passed** check must be green and the branch must be up to date, and force-pushes and deletion are blocked. You can merge your own PRs (0 approvals required). Edit it under **Settings > Rules > Rulesets**.
+**2. Block merges unless CI passes:** from a clone of [shreyasajj/ci](https://github.com/shreyasajj/ci), run `python3 scripts/setup_repo.py shreyasajj/guest-wifi-portal` (dry run), then again with `--apply`. It turns on auto-merge, secret scanning and CodeQL, sets the `CI_APP_ID`/`CI_APP_PRIVATE_KEY` secrets used by auto-merge, and creates the `default branch` ruleset: changes go through a pull request with **report / CI passed** green.
 
 > Rulesets on a **private** repo need GitHub Pro (or a Team/Enterprise org). On GitHub Free, make the repo public or the ruleset is saved but not enforced. The code contains no secrets; they all live in `.env`.
 
-CI runs the job named **CI passed** last; it fails if any test job failed, so it's the only check the ruleset needs. If you add jobs, add them to its `needs:` list.
+The `report` job runs last and its check **report / CI passed** fails if any job failed, so it's the only check the ruleset needs. If you add jobs to `ci.yml`, add them to its `needs:` list.
 
 **3. Let the server pull the image.** GHCR packages from a private repo are private. On the server, log in once with a classic personal access token that has only `read:packages`:
 
@@ -578,7 +575,7 @@ If the database itself cannot save the diagnostic, the guest still sees an error
 ```bash
 python3.12 -m venv .venv && . .venv/bin/activate
 pip install -r requirements-test.txt
-pytest -q                     # 98 tests, mocked OPNsense + CardDAV
+pytest -q                     # 171 tests, mocked OPNsense + CardDAV
 ```
 
 CI runs the same tests on every pull request; see [GitHub, CI and automatic deploys](#github-ci-and-automatic-deploys).
