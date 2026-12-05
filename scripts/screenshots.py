@@ -8,6 +8,7 @@ Starts scripts/demo_server.py (fake OPNsense + Nextcloud with made-up data) on a
 walks through the guest flow and the admin pages in headless Chromium, then stops the server.
 Set CHROME_PATH to use an existing Chromium/headless-shell binary instead of Playwright's.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -139,8 +140,7 @@ def main() -> None:
     port = free_port()
     base = f"http://127.0.0.1:{port}"
     with tempfile.TemporaryDirectory() as tmp:
-        proc = subprocess.Popen([sys.executable, str(ROOT / "scripts" / "demo_server.py"), str(Path(tmp) / "demo.db"),
-                                 str(port)])
+        proc = subprocess.Popen([sys.executable, str(ROOT / "scripts" / "demo_server.py"), str(Path(tmp) / "demo.db"), str(port)])
         try:
             wait_healthy(base, proc)
             print(f"Capturing into {args.out}")

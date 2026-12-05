@@ -1,4 +1,5 @@
 """Private failure diagnostics, correlated with a safe error reference shown to guests."""
+
 from __future__ import annotations
 
 import logging
@@ -72,22 +73,32 @@ def _safe_error(exc: Exception, settings=None) -> str:
         return "Database operation failed. Check database availability, permissions and disk space."
     message = str(exc) or type(exc).__name__
     if settings:
-        secrets = [getattr(settings, field) for field in (
-            "secret_key", "opnsense_key", "opnsense_secret", "carddav_password",
-            "admin_password_hash", "oidc_client_secret",
-        )] + settings.api_token_list
+        secrets = [
+            getattr(settings, field)
+            for field in (
+                "secret_key",
+                "opnsense_key",
+                "opnsense_secret",
+                "carddav_password",
+                "admin_password_hash",
+                "oidc_client_secret",
+            )
+        ] + settings.api_token_list
         for secret in sorted(set(secrets) - {""}, key=len, reverse=True):
             # Preserve useful words when development credentials are a single character.
-            message = message.replace(secret, "[redacted]") if len(secret) >= 4 else re.sub(
-                r"(?<!\w)" + re.escape(secret) + r"(?!\w)", "[redacted]", message)
+            message = (
+                message.replace(secret, "[redacted]")
+                if len(secret) >= 4
+                else re.sub(r"(?<!\w)" + re.escape(secret) + r"(?!\w)", "[redacted]", message)
+            )
     message = re.sub(r"(https?://)[^\s/@]+:[^\s/@]+@", r"\1[redacted]@", message)
-    message = re.sub(r"(?i)((?:password|secret|token|authorization|api[_-]?key)\s*[=:]\s*)[^\s&,;]+",
-                     r"\1[redacted]", message)
+    message = re.sub(r"(?i)((?:password|secret|token|authorization|api[_-]?key)\s*[=:]\s*)[^\s&,;]+", r"\1[redacted]", message)
     return message[:2000]
 
 
-def record_failure(exc: Exception, *, request: Request | None = None, settings=None,
-                   operation: str | None = None, step: str | None = None) -> str:
+def record_failure(
+    exc: Exception, *, request: Request | None = None, settings=None, operation: str | None = None, step: str | None = None
+) -> str:
     """Use a separate transaction so recording a failure cannot commit a failed operation."""
     reference = uuid.uuid4().hex[:12].upper()
     context = _context.get()
@@ -109,7 +120,7 @@ def record_failure(exc: Exception, *, request: Request | None = None, settings=N
     try:
         with session_scope() as session:
             audit(session, ERROR_ACTION, actor=actor, target=reference, detail=detail, needs_review=True)
-    except Exception:  # The database itself may be unavailable; still render the error page.
+    except Exception:  # noqa: BLE001 - the database itself may be unavailable; still render the error page.
         log.error("Could not persist portal error reference=%s type=%s", reference, type(exc).__name__)
     else:
         log.error("Portal error reference=%s type=%s", reference, type(exc).__name__)
@@ -120,17 +131,24 @@ def error_page(request: Request, reference: str | None, *, status: int = 503, me
     headers = {"Cache-Control": "no-store"}
     if reference:
         headers["X-Error-Reference"] = reference
-    return templates.TemplateResponse(request, "guest/error.html", {
-        "reference": reference,
-        "message": message or "We couldn't complete your request. Please try again in a minute.",
-    }, status_code=status, headers=headers)
+    return templates.TemplateResponse(
+        request,
+        "guest/error.html",
+        {
+            "reference": reference,
+            "message": message or "We couldn't complete your request. Please try again in a minute.",
+        },
+        status_code=status,
+        headers=headers,
+    )
 
 
 def failure_response(request: Request, exc: Exception, *, status: int = 503, message: str | None = None):
     reference = record_failure(exc, request=request)
     if request.url.path.startswith("/api/") or request.url.path in {"/waiting/status", "/captive-portal"}:
         payload = {
-            "detail": "Something went wrong. Please try again later.", "error_reference": reference,
+            "detail": "Something went wrong. Please try again later.",
+            "error_reference": reference,
         }
         if request.url.path == "/waiting/status":
             payload.update(state="failed", next=f"/error?ref={reference}")

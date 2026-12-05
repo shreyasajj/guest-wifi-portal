@@ -1,4 +1,5 @@
 """Failures are actionable for admins and safe and recoverable for guests."""
+
 import asyncio
 import logging
 
@@ -23,7 +24,6 @@ def failure(session, reference=None):
     if reference:
         query = query.where(AuditLog.target == reference)
     return session.exec(query).one()
-
 
 
 def test_arp_failure_has_error_page_and_admin_step(guest, opn, session, admin_client, caplog):
@@ -148,10 +148,14 @@ def test_error_details_are_escaped_and_secrets_redacted(services, session, admin
     settings.carddav_password = "nextcloud-super-secret"
     with diagnostic_context("Guest sign-in", settings=settings), caplog.at_level(logging.ERROR):
         set_step("Load contacts from Nextcloud")
-        reference = record_failure(RuntimeError(
-            '<script>alert(1)</script> https://user:embedded-secret@host/ password=unconfigured-secret '
-            + settings.carddav_password + ' token=' + settings.api_token_list[0]
-        ))
+        reference = record_failure(
+            RuntimeError(
+                "<script>alert(1)</script> https://user:embedded-secret@host/ password=unconfigured-secret "
+                + settings.carddav_password
+                + " token="
+                + settings.api_token_list[0]
+            )
+        )
     error = failure(session).detail["error"]
     for secret in ("embedded-secret", "unconfigured-secret", settings.carddav_password, settings.api_token_list[0]):
         assert secret not in error and secret not in caplog.text
@@ -162,14 +166,15 @@ def test_error_details_are_escaped_and_secrets_redacted(services, session, admin
 
 
 def test_database_errors_do_not_record_sql_parameters(services, session):
-    reference = record_failure(OperationalError("INSERT INTO person", {"birthday": "1991-04-12"},
-                                              Exception("disk full")), settings=services.settings)
+    reference = record_failure(
+        OperationalError("INSERT INTO person", {"birthday": "1991-04-12"}, Exception("disk full")), settings=services.settings
+    )
     error = failure(session, reference).detail["error"]
     assert "Database operation failed" in error and "1991-04-12" not in error and "INSERT" not in error
 
 
 def test_diagnostic_write_failure_still_returns_guest_error(guest, opn, monkeypatch):
-    import app.diagnostics as diagnostics
+    from app import diagnostics
 
     def broken_database():
         raise RuntimeError("database offline")
@@ -191,7 +196,14 @@ def test_csrf_error_has_recovery_page_and_diagnostic(guest, session):
 
 @pytest.mark.parametrize("caller", ["admin", "api"])
 def test_revoke_failure_has_diagnostic_without_exposing_exception(
-    caller, guest, dav, services, session, admin_client, ha, monkeypatch,
+    caller,
+    guest,
+    dav,
+    services,
+    session,
+    admin_client,
+    ha,
+    monkeypatch,
 ):
     dav.add("u1", "Maya", ["+14155550142"], "1991-04-12")
     login(guest)
@@ -203,8 +215,11 @@ def test_revoke_failure_has_diagnostic_without_exposing_exception(
 
     monkeypatch.setattr(services.access, "remove", broken)
     if caller == "admin":
-        response = admin_client.post(f"/admin/devices/{device.id}/revoke", headers={"HX-Request": "true"},
-                                     data={"csrf_token": csrf(admin_client.get("/admin").text)})
+        response = admin_client.post(
+            f"/admin/devices/{device.id}/revoke",
+            headers={"HX-Request": "true"},
+            data={"csrf_token": csrf(admin_client.get("/admin").text)},
+        )
         assert response.status_code == 200 and response.headers["x-result-status"] == "502"
         assert response.headers["hx-trigger"] == "refresh"
     else:

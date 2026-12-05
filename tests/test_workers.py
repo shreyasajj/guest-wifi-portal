@@ -18,8 +18,11 @@ def dev(mac, revoked=False, **kw):
 def test_plan_reconcile():
     devices = [dev(A), dev(B), dev(C, revoked=True)]
     allowed = {"zone": {A, C, D}}
-    sessions = [CPSession("s-c", C, "10.0.20.3", "", {}), CPSession("s-x", "ee:ee:ee:ee:ee:ee", "10.0.20.9", "", {}),
-                CPSession("s-a", A, "10.0.20.1", "", {})]
+    sessions = [
+        CPSession("s-c", C, "10.0.20.3", "", {}),
+        CPSession("s-x", "ee:ee:ee:ee:ee:ee", "10.0.20.9", "", {}),
+        CPSession("s-a", A, "10.0.20.1", "", {}),
+    ]
     plan = plan_reconcile(allowed, sessions, devices)
     assert plan.revoke == {B} and plan.readd == set()  # authorized but removed from OPNsense
     assert plan.remove == {C}  # revoked but still allowed
@@ -114,6 +117,7 @@ async def test_removing_last_mac_removes_person(services, session, opn):
     removed = session.exec(select(Event).where(Event.type == "person_removed")).one()
     assert removed.as_dict()["data"] == {"person_uid": "u1", "name": "Maya"}
     from app.models import AuditLog
+
     assert session.exec(select(AuditLog).where(AuditLog.action == "person_removed")).one().target == "u1"
     # the device is gone from the DB, so the next run doesn't flag or re-add anything
     plan = await run_reconcile(services)
@@ -247,9 +251,11 @@ async def test_failed_disconnect_keeps_device_until_retry(services, session, opn
 def test_collect_sightings_arp_and_recent_leases():
     now = 1_000_000.0
     arp = [ArpEntry(A, "10.0.20.1", "vlan0.20", False), ArpEntry(B, "10.0.20.2", "vlan0.20", True)]
-    leases = [Lease(C, "10.0.20.3", "vlan0.20", True, now - 60, now + 3000),      # renewed a minute ago
-              Lease(D, "10.0.20.4", "vlan0.20", True, now - 5000, now + 3000),    # stale lease
-              Lease(B, "10.0.20.2", "vlan0.20", True, None, now + 100)]           # no start time
+    leases = [
+        Lease(C, "10.0.20.3", "vlan0.20", True, now - 60, now + 3000),  # renewed a minute ago
+        Lease(D, "10.0.20.4", "vlan0.20", True, now - 5000, now + 3000),  # stale lease
+        Lease(B, "10.0.20.2", "vlan0.20", True, None, now + 100),
+    ]  # no start time
     seen = collect_sightings(arp, leases, now_epoch=now, recent_seconds=600, previous_lease_ends={B: now + 50})
     assert set(seen) == {A, B, C}
     assert seen[B].source == "dhcp"  # end time moved since last poll => renewed
@@ -265,8 +271,7 @@ async def test_presence_grace_period_and_person_events(services, session):
     t0 = utcnow()
     bus = services.bus
 
-    emitted = apply_presence(session, bus, {A: type("S", (), {"ip": "10.0.20.1", "source": "arp"})()}, now=t0,
-                             grace_seconds=300)
+    emitted = apply_presence(session, bus, {A: type("S", (), {"ip": "10.0.20.1", "source": "arp"})()}, now=t0, grace_seconds=300)
     assert emitted == ["device_online", "person_home"]
 
     assert apply_presence(session, bus, {}, now=t0 + timedelta(seconds=299), grace_seconds=300) == []

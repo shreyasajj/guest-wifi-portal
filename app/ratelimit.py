@@ -4,6 +4,7 @@ After LOGIN_MAX_FAILURES failures inside LOGIN_WINDOW_SECONDS (counted since the
 success for that key), each further failure doubles the lockout:
 base, 2*base, 4*base ... capped at LOGIN_BACKOFF_MAX_SECONDS.
 """
+
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -13,10 +14,16 @@ from sqlmodel import Session, col, select
 
 from .models import LoginAttempt, utcnow
 
-
 # Logged attempts that neither count as a wrong guess nor reset the counter.
-NON_FAILURE_REASONS = {"approval_requested", "approval_reused", "approval_cooldown", "rate_limited", "no_mac",
-                       "invalid_input", "backend_error"}
+NON_FAILURE_REASONS = {
+    "approval_requested",
+    "approval_reused",
+    "approval_cooldown",
+    "rate_limited",
+    "no_mac",
+    "invalid_input",
+    "backend_error",
+}
 
 
 @dataclass
@@ -36,8 +43,7 @@ class LoginLimiter:
             return 0
         window_start = now - timedelta(seconds=max(self.p.window_seconds, self.p.max_seconds))
         rows = session.exec(
-            select(LoginAttempt).where(column == value, LoginAttempt.at >= window_start)
-            .order_by(col(LoginAttempt.at).desc())
+            select(LoginAttempt).where(column == value, LoginAttempt.at >= window_start).order_by(col(LoginAttempt.at).desc())
         ).all()
         failures: list[datetime] = []
         for r in rows:
@@ -50,7 +56,7 @@ class LoginLimiter:
         if len(recent) < self.p.max_failures:
             return 0
         over = len(failures) - self.p.max_failures
-        backoff = min(self.p.base_seconds * (2 ** over), self.p.max_seconds)
+        backoff = min(self.p.base_seconds * (2**over), self.p.max_seconds)
         until = failures[0] + timedelta(seconds=backoff)
         return max(0, int((until - now).total_seconds() + 0.999))
 
@@ -61,7 +67,8 @@ class LoginLimiter:
             self._retry_after_for(session, LoginAttempt.mac, mac, now),
         )
 
-    def record(self, session: Session, ip: str | None, mac: str | None, success: bool, reason: str,
-               now: datetime | None = None) -> None:
+    def record(
+        self, session: Session, ip: str | None, mac: str | None, success: bool, reason: str, now: datetime | None = None
+    ) -> None:
         session.add(LoginAttempt(ip=ip, mac=mac, success=success, reason=reason, at=now or utcnow()))
         session.commit()

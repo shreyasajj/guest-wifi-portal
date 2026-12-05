@@ -1,7 +1,7 @@
 from __future__ import annotations
 
+from collections.abc import Iterator
 from contextlib import contextmanager
-from typing import Iterator
 
 from sqlalchemy import event, inspect, text
 from sqlmodel import Session, SQLModel, create_engine
@@ -16,6 +16,7 @@ def init_engine(url: str):
     connect_args = {"check_same_thread": False} if url.startswith("sqlite") else {}
     _engine = create_engine(url, connect_args=connect_args)
     if url.startswith("sqlite"):
+
         @event.listens_for(_engine, "connect")
         def _pragmas(dbapi_conn, _):  # pragma: no cover - trivial
             cur = dbapi_conn.cursor()
@@ -23,6 +24,7 @@ def init_engine(url: str):
             cur.execute("PRAGMA foreign_keys=ON")
             cur.execute("PRAGMA busy_timeout=5000")
             cur.close()
+
     SQLModel.metadata.create_all(_engine)
     with _engine.begin() as conn:  # Computer/Tablet were folded into Other
         if "blocked" not in {column["name"] for column in inspect(conn).get_columns("device")}:

@@ -10,8 +10,16 @@ OLD, NEW, LAPTOP = "aa:bb:cc:00:00:01", "aa:bb:cc:00:00:02", "aa:bb:cc:00:00:03"
 
 
 async def reg(services, session, mac, dtype=DeviceType.phone, replace=False, contact=MAYA):
-    return await services.devices.register(session, contact=contact, mac=mac, ip="10.0.20.5", device_type=dtype,
-                                           nickname=None, user_agent="UA", replace_phone=replace)
+    return await services.devices.register(
+        session,
+        contact=contact,
+        mac=mac,
+        ip="10.0.20.5",
+        device_type=dtype,
+        nickname=None,
+        user_agent="UA",
+        replace_phone=replace,
+    )
 
 
 async def test_first_phone_is_tracked(services, session, opn):
@@ -78,8 +86,9 @@ async def test_revoke_person_blocks_future_logins(services, session, opn):
 
 async def test_adopt_phone_replaces_without_asking(services, session):
     await reg(services, session, OLD)
-    r = await services.devices.adopt(session, mac=NEW, contact=MAYA, device_type=DeviceType.phone, nickname="Pixel",
-                                     actor="admin")
+    r = await services.devices.adopt(
+        session, mac=NEW, contact=MAYA, device_type=DeviceType.phone, nickname="Pixel", actor="admin"
+    )
     assert r.demoted.mac == OLD and r.device.nickname == "Pixel"
 
 
@@ -128,8 +137,7 @@ async def test_blocked_persons_device_cant_register_as_someone_else(services, se
     d = session.exec(select(Device).where(Device.mac == OLD)).one()
     assert d.revoked and d.person_uid == "u1"  # not moved to Sam
     with pytest.raises(DeviceBlocked):
-        await services.devices.adopt(session, mac=OLD, contact=SAM, device_type=DeviceType.other, nickname=None,
-                                     actor="admin")
+        await services.devices.adopt(session, mac=OLD, contact=SAM, device_type=DeviceType.other, nickname=None, actor="admin")
     # Sam's own devices are unaffected
     assert isinstance(await reg(services, session, NEW, contact=SAM), Registered)
 

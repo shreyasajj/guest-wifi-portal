@@ -21,8 +21,9 @@ def contacts(dav):
 
 
 def new(services, session, contacts, now=None, mac=MAC):
-    return services.approvals.request(session, contacts=contacts, entered_birthday=BDAY, ip="10.0.20.50",
-                                      mac=mac, user_agent="iPhone", now=now)
+    return services.approvals.request(
+        session, contacts=contacts, entered_birthday=BDAY, ip="10.0.20.50", mac=mac, user_agent="iPhone", now=now
+    )
 
 
 def events(session, type_):
@@ -144,7 +145,7 @@ async def test_home_assistant_multi_match_updates_first_and_flags_review(service
     assert res.request.chosen_contact_uid == "u1"
     assert "Verify which contact was updated" in res.note
     assert "BDAY:1991-04-12" in dav.text("u1")
-    flagged = session.exec(select(AuditLog).where(AuditLog.needs_review == True)).all()  # noqa: E712
+    flagged = session.exec(select(AuditLog).where(AuditLog.needs_review == True)).all()
     assert flagged
 
 
@@ -177,9 +178,19 @@ def test_audit_keeps_personal_data_out_of_the_container_log(session, caplog):
     from app.events import audit
 
     with caplog.at_level(logging.INFO, logger="app.events"):
-        entry = audit(session, "approval_requested", target="aa:bb:cc:dd:ee:ff",
-                      detail={"contacts": ["u1"], "mac": "aa:bb:cc:dd:ee:ff", "birthday": "1991-04-12",
-                              "phone": "+1415***0142", "reason": "needs_approval", "error": "boom"})
+        entry = audit(
+            session,
+            "approval_requested",
+            target="aa:bb:cc:dd:ee:ff",
+            detail={
+                "contacts": ["u1"],
+                "mac": "aa:bb:cc:dd:ee:ff",
+                "birthday": "1991-04-12",
+                "phone": "+1415***0142",
+                "reason": "needs_approval",
+                "error": "boom",
+            },
+        )
     text = caplog.text
     assert "approval_requested" in text and "aa:bb:cc:dd:ee:ff" in text
     for secret in ("1991-04-12", "0142", "boom", "u1", "needs_approval"):

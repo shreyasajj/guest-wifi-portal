@@ -21,8 +21,10 @@ from .services import Services, build_services
 from .templating import set_site_name
 from .workers import WorkerRunner
 
-CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
-       "font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'")
+CSP = (
+    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+    "font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+)
 
 
 def create_app(settings: Settings | None = None, services: Services | None = None) -> FastAPI:
@@ -64,14 +66,17 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
     @app.middleware("http")
     async def security_headers(request: Request, call_next):
         operation = {
-            "/": "Open guest portal", "/login": "Guest sign-in", "/device": "Device registration",
-            "/waiting": "Wait for approval", "/waiting/status": "Check approval status",
+            "/": "Open guest portal",
+            "/login": "Guest sign-in",
+            "/device": "Device registration",
+            "/waiting": "Wait for approval",
+            "/waiting/status": "Check approval status",
             "/captive-portal": "Captive portal status",
         }.get(request.url.path, f"{request.method} {request.url.path}")
         with diagnostic_context(operation, request=request, settings=st):
             try:
                 resp: Response = await call_next(request)
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - any failure becomes the error page with a reference
                 resp = failure_response(request, exc, status=503 if isinstance(exc, (CardDAVError, OPNsenseError)) else 500)
         resp.headers.setdefault("Content-Security-Policy", CSP)
         resp.headers.setdefault("X-Content-Type-Options", "nosniff")
@@ -81,8 +86,14 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
             resp.headers.setdefault("Cache-Control", "no-store")
         return resp
 
-    app.add_middleware(SessionMiddleware, secret_key=st.secret_key, session_cookie="gw_session",
-                       same_site="lax", https_only=st.session_cookie_secure, max_age=12 * 3600)
+    app.add_middleware(
+        SessionMiddleware,
+        secret_key=st.secret_key,
+        session_cookie="gw_session",
+        same_site="lax",
+        https_only=st.session_cookie_secure,
+        max_age=12 * 3600,
+    )
 
     @app.exception_handler(admin.NeedsLogin)
     async def _needs_login(request: Request, exc: admin.NeedsLogin):
@@ -94,8 +105,9 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
     async def _http_error(request: Request, exc: StarletteHTTPException):
         if exc.status_code == 403 and request.url.path in {"/login", "/device"}:
             set_step("Validate session and form security")
-            return failure_response(request, exc, status=403,
-                                    message="Your session expired or the form could not be verified. Please sign in again.")
+            return failure_response(
+                request, exc, status=403, message="Your session expired or the form could not be verified. Please sign in again."
+            )
         return await http_exception_handler(request, exc)
 
     app.mount("/static", StaticFiles(directory=str(Path(__file__).parent / "static")), name="static")
