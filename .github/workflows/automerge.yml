@@ -1,0 +1,22 @@
+# .github/workflows/automerge.yml: enables auto-merge (squash) on every Dependabot pull request,
+# majors included. GitHub merges it once the required check `report / CI passed` passes, so the
+# repository needs the ruleset from templates/ruleset.json (scripts/setup_repo.py sets it up).
+#
+# Before use: store CI_APP_ID and CI_APP_PRIVATE_KEY as both Actions and Dependabot secrets
+# (runs started by Dependabot only see Dependabot secrets).
+name: Dependabot auto-merge
+
+on:
+  pull_request:
+
+permissions: {}
+
+jobs:
+  automerge:
+    permissions:
+      contents: read
+      pull-requests: read
+    uses: shreyasajj/ci/.github/workflows/dependabot-automerge.yml@latest
+    secrets:
+      app-id: ${{ secrets.CI_APP_ID }}
+      app-private-key: ${{ secrets.CI_APP_PRIVATE_KEY }}

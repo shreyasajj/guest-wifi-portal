@@ -1,4 +1,5 @@
 """Nextcloud CardDAV access: read the address book, cache it, and write BDAY back."""
+
 from __future__ import annotations
 
 import asyncio
@@ -11,8 +12,8 @@ from urllib.parse import urljoin, urlsplit
 import httpx
 import vobject
 
-from .matching import Contact, normalize_phone
 from .diagnostics import set_backend
+from .matching import Contact, normalize_phone
 
 log = logging.getLogger(__name__)
 
@@ -54,8 +55,9 @@ def parse_vcard(text: str, href: str, etag: str | None, region: str) -> Contact 
     if "bday" in card.contents:
         raw = card.contents["bday"][0].value
         bday = raw.isoformat() if isinstance(raw, date) else str(raw).strip()
-    return Contact(uid=uid, display_name=name or uid, phones=phones, emails=emails,
-                   birthday_raw=bday or None, href=href, etag=etag)
+    return Contact(
+        uid=uid, display_name=name or uid, phones=phones, emails=emails, birthday_raw=bday or None, href=href, etag=etag
+    )
 
 
 def set_bday_in_vcard(text: str, bday: date) -> str:
@@ -88,9 +90,18 @@ def set_bday_in_vcard(text: str, bday: date) -> str:
 
 
 class CardDAVClient:
-    def __init__(self, url: str, user: str, password: str, *, region: str = "US", verify: bool = True,
-                 cache_seconds: int = 300, min_refresh_seconds: int = 15,
-                 transport: httpx.AsyncBaseTransport | None = None):
+    def __init__(
+        self,
+        url: str,
+        user: str,
+        password: str,
+        *,
+        region: str = "US",
+        verify: bool = True,
+        cache_seconds: int = 300,
+        min_refresh_seconds: int = 15,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ):
         self.url = url if url.endswith("/") else url + "/"
         self.region = region
         self.cache_seconds = cache_seconds
@@ -113,7 +124,9 @@ class CardDAVClient:
     # ------------------------------------------------------------- reading
     async def fetch_all(self) -> list[Contact]:
         resp = await self._request(
-            "REPORT", self.url, content=REPORT_BODY,
+            "REPORT",
+            self.url,
+            content=REPORT_BODY,
             headers={"Depth": "1", "Content-Type": "application/xml; charset=utf-8"},
         )
         if resp.status_code != 207:

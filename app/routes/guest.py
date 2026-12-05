@@ -1,4 +1,5 @@
 """Guest login flow: phone + birthday -> (approval) -> device type -> done."""
+
 from __future__ import annotations
 
 import re
@@ -12,8 +13,8 @@ from sqlmodel import Session, select
 from ..approvals import Cooldown
 from ..carddav import CardDAVError
 from ..db import get_session
-from ..diagnostics import error_page, failure_response, record_failure, set_step
 from ..devices import PersonBlocked, blocked_owner, device_is_blocked
+from ..diagnostics import error_page, failure_response, record_failure, set_step
 from ..events import audit
 from ..matching import Contact, Outcome, evaluate, normalize_phone
 from ..models import ApprovalRequest, ApprovalStatus, Device, DeviceType, Person
@@ -60,12 +61,17 @@ async def index(request: Request, session: Session = Depends(get_session)):
     mac = await _lookup_mac(request, ip)
     set_step("Check whether the device is already connected")
     if mac:
-        device = session.exec(select(Device).where(Device.mac == mac, Device.revoked == False)).first()  # noqa: E712
+        device = session.exec(select(Device).where(Device.mac == mac, Device.revoked == False)).first()
         if device:
             person = session.get(Person, device.person_uid) if device.person_uid else None
             if not (person and person.blocked):
-                return _render(request, "guest/done.html", already=True, device=device,
-                               name=person.display_name.split(" ")[0] if person else None)
+                return _render(
+                    request,
+                    "guest/done.html",
+                    already=True,
+                    device=device,
+                    name=person.display_name.split(" ")[0] if person else None,
+                )
     return _login(request)
 
 
@@ -73,15 +79,17 @@ async def index(request: Request, session: Session = Depends(get_session)):
 async def captive_portal_api(request: Request, session: Session = Depends(get_session)):
     """RFC 8908 Captive Portal API. Point DHCP option 114 here so phones offer 'Sign in to network'."""
     mac = await _lookup_mac(request, client_ip(request))
-    known = bool(mac and session.exec(select(Device).where(Device.mac == mac, Device.revoked == False)).first())  # noqa: E712
+    known = bool(mac and session.exec(select(Device).where(Device.mac == mac, Device.revoked == False)).first())
     portal = _svc(request).settings.public_guest_url.rstrip("/") or str(request.base_url).rstrip("/")
-    return JSONResponse({"captive": not known, "user-portal-url": portal + "/"},
-                        media_type="application/captive+json", headers={"Cache-Control": "no-store"})
+    return JSONResponse(
+        {"captive": not known, "user-portal-url": portal + "/"},
+        media_type="application/captive+json",
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 @router.post("/login", dependencies=[Depends(csrf_protect)])
-async def login(request: Request, phone: str = Form(""), birthday: str = Form(""),
-                session: Session = Depends(get_session)):
+async def login(request: Request, phone: str = Form(""), birthday: str = Form(""), session: Session = Depends(get_session)):
     svc = _svc(request)
     ip = client_ip(request)
     ua = request.headers.get("user-agent")
@@ -90,13 +98,25 @@ async def login(request: Request, phone: str = Form(""), birthday: str = Form(""
 
     def log_attempt(success: bool, reason: str, **detail):
         svc.limiter.record(session, ip, mac, success, reason)
-        audit(session, "login_success" if success else "login_attempt", actor="guest", target=mac or ip,
-              detail={"ip": ip, "mac": mac, "reason": reason, "phone": _mask(normalize_phone(phone, svc.settings.phone_default_region)), **detail})
+        audit(
+            session,
+            "login_success" if success else "login_attempt",
+            actor="guest",
+            target=mac or ip,
+            detail={
+                "ip": ip,
+                "mac": mac,
+                "reason": reason,
+                "phone": _mask(normalize_phone(phone, svc.settings.phone_default_region)),
+                **detail,
+            },
+        )
 
     if not mac:
         log_attempt(False, "no_mac")
-        return failure_response(request, RuntimeError("No active guest-interface ARP entry matches the client IP"),
-                                status=400, message=NO_MAC)
+        return failure_response(
+            request, RuntimeError("No active guest-interface ARP entry matches the client IP"), status=400, message=NO_MAC
+        )
 
     set_step("Check sign-in rate limit and device blocklist")
     retry = svc.limiter.retry_after(session, ip, mac)
@@ -134,7 +154,11 @@ async def login(request: Request, phone: str = Form(""), birthday: str = Form(""
 
     # Blocked people get the same generic rejection.
     uids = [c.uid for c in result.candidates]
-    blocked = {p.contact_uid for p in session.exec(select(Person).where(Person.contact_uid.in_(uids), Person.blocked == True)).all()} if uids else set()  # noqa: E712
+    blocked = (
+        {p.contact_uid for p in session.exec(select(Person).where(Person.contact_uid.in_(uids), Person.blocked == True)).all()}
+        if uids
+        else set()
+    )
 
     if result.outcome == Outcome.success and result.matched.uid not in blocked:
         log_attempt(True, "success", contact=result.matched.uid)
@@ -145,8 +169,9 @@ async def login(request: Request, phone: str = Form(""), birthday: str = Form(""
     if result.outcome == Outcome.needs_approval and not blocked:
         set_step("Create or reuse an approval request")
         try:
-            req, created = svc.approvals.request(session, contacts=result.candidates, entered_birthday=entered,
-                                                 ip=ip, mac=mac, user_agent=ua)
+            req, created = svc.approvals.request(
+                session, contacts=result.candidates, entered_birthday=entered, ip=ip, mac=mac, user_agent=ua
+            )
         except Cooldown as cd:
             log_attempt(False, "approval_cooldown", retry_after=cd.retry_after)
             return _login(request, 429, cooldown=cd.retry_after, **form)
@@ -180,8 +205,12 @@ async def waiting_status(request: Request, session: Session = Depends(get_sessio
         return JSONResponse({"state": "pending"}, headers={"Cache-Control": "no-store"})
     request.session.pop(APPROVAL, None)
     if req.status in (ApprovalStatus.approved.value, ApprovalStatus.approved_no_save.value):
-        request.session[VERIFIED] = {"uid": req.chosen_contact_uid or req.contact_uids[0], "mac": req.mac,
-                                     "at": time.time(), "approval": req.id}
+        request.session[VERIFIED] = {
+            "uid": req.chosen_contact_uid or req.contact_uids[0],
+            "mac": req.mac,
+            "at": time.time(),
+            "approval": req.id,
+        }
         return JSONResponse({"state": "approved", "next": "/device"})
     return JSONResponse({"state": "failed", "next": "/failed"})
 
@@ -216,12 +245,10 @@ async def _contact(request: Request, session: Session, uid: str) -> Contact | No
         if not p:
             raise
         record_failure(exc, request=request)
-        return Contact(uid=p.contact_uid, display_name=p.display_name, phones=p.phones,
-                       emails=[p.email] if p.email else [])
+        return Contact(uid=p.contact_uid, display_name=p.display_name, phones=p.phones, emails=[p.email] if p.email else [])
     p = session.get(Person, uid)
     if p:
-        return Contact(uid=p.contact_uid, display_name=p.display_name, phones=p.phones,
-                       emails=[p.email] if p.email else [])
+        return Contact(uid=p.contact_uid, display_name=p.display_name, phones=p.phones, emails=[p.email] if p.email else [])
     return None
 
 
@@ -233,13 +260,14 @@ async def device_form(request: Request, session: Session = Depends(get_session))
     c = await _contact(request, session, v["uid"])
     if not c:
         return failure_response(request, RuntimeError("Verified contact no longer exists in Nextcloud or the local database"))
-    first = (c.display_name.split(" ")[0] if c else "My")
+    first = c.display_name.split(" ")[0] if c else "My"
     return _render(request, "guest/device.html", first_name=first)
 
 
 @router.post("/device", dependencies=[Depends(csrf_protect)])
-async def device_submit(request: Request, device_type: str = Form("other"), nickname: str = Form(""),
-                        session: Session = Depends(get_session)):
+async def device_submit(
+    request: Request, device_type: str = Form("other"), nickname: str = Form(""), session: Session = Depends(get_session)
+):
     svc = _svc(request)
     v = _verified(request)
     if not v:
@@ -253,15 +281,26 @@ async def device_submit(request: Request, device_type: str = Form("other"), nick
     set_step("Verify the device has not changed since sign-in")
     if mac != v["mac"]:
         request.session.pop(VERIFIED, None)
-        return failure_response(request, RuntimeError("Client MAC no longer matches the verified session"), status=400,
-                                message="Your connection changed. Please sign in again from this device.")
+        return failure_response(
+            request,
+            RuntimeError("Client MAC no longer matches the verified session"),
+            status=400,
+            message="Your connection changed. Please sign in again from this device.",
+        )
     contact = await _contact(request, session, v["uid"])
     if not contact:
         return failure_response(request, RuntimeError("Verified contact no longer exists in Nextcloud or the local database"))
     try:
-        result = await svc.devices.register(session, contact=contact, mac=mac, ip=ip, device_type=dtype,
-                                            nickname=nickname, user_agent=request.headers.get("user-agent"),
-                                            replace_phone=True)  # newest phone is the tracked one
+        result = await svc.devices.register(
+            session,
+            contact=contact,
+            mac=mac,
+            ip=ip,
+            device_type=dtype,
+            nickname=nickname,
+            user_agent=request.headers.get("user-agent"),
+            replace_phone=True,
+        )  # newest phone is the tracked one
     except PersonBlocked:
         request.session.pop(VERIFIED, None)
         return _render(request, "guest/message.html", 403, heading="Sorry", message="Couldn't connect, try again later.")

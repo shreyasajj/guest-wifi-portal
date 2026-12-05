@@ -1,4 +1,5 @@
 """REST API for Home Assistant (bearer token) + SSE event stream."""
+
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -8,8 +9,8 @@ from sqlmodel import Session, col, select
 
 from ..approvals import AlreadyResolved, ContactChoiceRequired, NotFound, request_payload
 from ..db import get_session
-from ..diagnostics import record_failure
 from ..devices import device_payload
+from ..diagnostics import record_failure
 from ..macs import normalize_mac
 from ..models import ApprovalRequest, AuditLog, DecidedBy, Device, Person, iso
 from ..opnsense import OPNsenseError
@@ -60,15 +61,20 @@ def approvals(status: str | None = "pending", session: Session = Depends(get_ses
 @router.get("/snapshot")
 def snapshot(session: Session = Depends(get_session)):
     """Everything Home Assistant needs in one call (used by the polling fallback)."""
-    return {"status": status_view(session), "people": people_view(session, include_blocked=False),
-            "devices": devices_view(session, include_revoked=False), "unidentified": unidentified_view(session),
-            "approvals": approvals_view(session, "pending")}
+    return {
+        "status": status_view(session),
+        "people": people_view(session, include_blocked=False),
+        "devices": devices_view(session, include_revoked=False),
+        "unidentified": unidentified_view(session),
+        "approvals": approvals_view(session, "pending"),
+    }
 
 
 async def _resolve(request, session, req_id, decision, actor, contact_uid=None):
     try:
-        res = await _svc(request).approvals.resolve(session, req_id, decision, by=_decided_by(actor),
-                                                     contact_uid=contact_uid, actor=actor)
+        res = await _svc(request).approvals.resolve(
+            session, req_id, decision, by=_decided_by(actor), contact_uid=contact_uid, actor=actor
+        )
     except NotFound:
         raise HTTPException(404, "request not found")
     except AlreadyResolved:
@@ -82,16 +88,21 @@ async def _resolve(request, session, req_id, decision, actor, contact_uid=None):
 
 
 @router.post("/approvals/{req_id}/approve")
-async def approve(req_id: str, request: Request, body: ApproveBody | None = None,
-                  actor: str = Depends(require_api_token), session: Session = Depends(get_session)):
+async def approve(
+    req_id: str,
+    request: Request,
+    body: ApproveBody | None = None,
+    actor: str = Depends(require_api_token),
+    session: Session = Depends(get_session),
+):
     body = body or ApproveBody()
-    return await _resolve(request, session, req_id, "approve" if body.save_birthday else "approve_no_save", actor,
-                          body.contact_uid)
+    return await _resolve(
+        request, session, req_id, "approve" if body.save_birthday else "approve_no_save", actor, body.contact_uid
+    )
 
 
 @router.post("/approvals/{req_id}/deny")
-async def deny(req_id: str, request: Request, actor: str = Depends(require_api_token),
-               session: Session = Depends(get_session)):
+async def deny(req_id: str, request: Request, actor: str = Depends(require_api_token), session: Session = Depends(get_session)):
     return await _resolve(request, session, req_id, "deny", actor)
 
 
@@ -106,23 +117,28 @@ def _device(session: Session, ref: str) -> Device:
 
 
 @router.post("/devices/{ref}/revoke")
-async def revoke_device(ref: str, request: Request, actor: str = Depends(require_api_token),
-                        session: Session = Depends(get_session)):
+async def revoke_device(
+    ref: str, request: Request, actor: str = Depends(require_api_token), session: Session = Depends(get_session)
+):
     d = _device(session, ref)
     try:
         await _svc(request).devices.revoke_device(session, d, actor=actor)
     except OPNsenseError as exc:
         session.rollback()
         reference = record_failure(exc, request=request)
-        raise HTTPException(502, f"OPNsense request failed. Error reference: {reference}. See admin Errors.",
-                            headers={"X-Error-Reference": reference}) from exc
+        raise HTTPException(
+            502,
+            f"OPNsense request failed. Error reference: {reference}. See admin Errors.",
+            headers={"X-Error-Reference": reference},
+        ) from exc
     return device_payload(d)
 
 
 @router.post("/people/{uid}/revoke")
 @router.post("/people/{uid}/block")
-async def revoke_person(uid: str, request: Request, actor: str = Depends(require_api_token),
-                        session: Session = Depends(get_session)):
+async def revoke_person(
+    uid: str, request: Request, actor: str = Depends(require_api_token), session: Session = Depends(get_session)
+):
     p = session.get(Person, uid)
     if not p:
         raise HTTPException(404, "person not found")
@@ -131,23 +147,32 @@ async def revoke_person(uid: str, request: Request, actor: str = Depends(require
     except OPNsenseError as exc:
         session.rollback()
         reference = record_failure(exc, request=request)
-        raise HTTPException(502, f"OPNsense request failed. Error reference: {reference}. See admin Errors.",
-                            headers={"X-Error-Reference": reference}) from exc
-    return {"person_uid": uid, "revoked_devices": [d.mac for d in devs], "blocked": True,
-            "network_setup_notice": _svc(request).access.blocking_notice}
+        raise HTTPException(
+            502,
+            f"OPNsense request failed. Error reference: {reference}. See admin Errors.",
+            headers={"X-Error-Reference": reference},
+        ) from exc
+    return {
+        "person_uid": uid,
+        "revoked_devices": [d.mac for d in devs],
+        "blocked": True,
+        "network_setup_notice": _svc(request).access.blocking_notice,
+    }
 
 
 @router.post("/devices/{ref}/block")
-async def block_device(ref: str, request: Request, actor: str = Depends(require_api_token),
-                       session: Session = Depends(get_session)):
+async def block_device(
+    ref: str, request: Request, actor: str = Depends(require_api_token), session: Session = Depends(get_session)
+):
     device = _device(session, ref)
     await _svc(request).devices.block_device(session, device, actor=actor)
     return {**device_payload(device), "network_setup_notice": _svc(request).access.blocking_notice}
 
 
 @router.post("/devices/{ref}/unblock")
-async def unblock_device(ref: str, request: Request, actor: str = Depends(require_api_token),
-                         session: Session = Depends(get_session)):
+async def unblock_device(
+    ref: str, request: Request, actor: str = Depends(require_api_token), session: Session = Depends(get_session)
+):
     device = _device(session, ref)
     await _svc(request).devices.unblock_device(session, device, actor=actor)
     person = session.get(Person, device.person_uid) if device.person_uid else None
@@ -155,8 +180,9 @@ async def unblock_device(ref: str, request: Request, actor: str = Depends(requir
 
 
 @router.post("/people/{uid}/unblock")
-async def unblock_person(uid: str, request: Request, actor: str = Depends(require_api_token),
-                         session: Session = Depends(get_session)):
+async def unblock_person(
+    uid: str, request: Request, actor: str = Depends(require_api_token), session: Session = Depends(get_session)
+):
     p = session.get(Person, uid)
     if not p:
         raise HTTPException(404, "person not found")
@@ -167,12 +193,23 @@ async def unblock_person(uid: str, request: Request, actor: str = Depends(requir
 @router.get("/audit")
 def audit_log(limit: int = 100, session: Session = Depends(get_session)):
     rows = session.exec(select(AuditLog).order_by(col(AuditLog.at).desc()).limit(min(limit, 1000))).all()
-    return [{"at": iso(r.at), "actor": r.actor, "action": r.action, "target": r.target,
-             "detail": r.detail, "needs_review": r.needs_review} for r in rows]
+    return [
+        {
+            "at": iso(r.at),
+            "actor": r.actor,
+            "action": r.action,
+            "target": r.target,
+            "detail": r.detail,
+            "needs_review": r.needs_review,
+        }
+        for r in rows
+    ]
 
 
 @router.get("/events")
 async def events(request: Request, since: str | None = None):
-    return StreamingResponse(sse_stream(request, request.headers.get("last-event-id") or since),
-                             media_type="text/event-stream",
-                             headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
+    return StreamingResponse(
+        sse_stream(request, request.headers.get("last-event-id") or since),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+    )

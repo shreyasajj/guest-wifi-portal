@@ -1,4 +1,5 @@
 """Print an argon2 hash for ADMIN_PASSWORD_HASH.  Usage: python -m app.hashpw"""
+
 import getpass
 import sys
 

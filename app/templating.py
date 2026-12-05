@@ -10,8 +10,7 @@ from .scene import scene_svg
 from .security import csrf_token
 
 templates = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
-templates.env.globals.update(csrf_token=csrf_token, scene=scene_svg(),
-                             admin_scene=scene_svg("a", moon_x=930, moon_y=445))
+templates.env.globals.update(csrf_token=csrf_token, scene=scene_svg(), admin_scene=scene_svg("a", moon_x=930, moon_y=445))
 
 
 def _ago(value: datetime | None) -> str:
@@ -36,8 +35,15 @@ def _until(value: datetime | None) -> str:
 
 def _device_hint(ua: str | None) -> str:
     ua = ua or ""
-    for needle, label in (("iPhone", "iPhone"), ("iPad", "iPad"), ("Android", "Android"), ("Macintosh", "Mac"),
-                          ("Windows", "Windows PC"), ("CrOS", "Chromebook"), ("Linux", "Linux")):
+    for needle, label in (
+        ("iPhone", "iPhone"),
+        ("iPad", "iPad"),
+        ("Android", "Android"),
+        ("Macintosh", "Mac"),
+        ("Windows", "Windows PC"),
+        ("CrOS", "Chromebook"),
+        ("Linux", "Linux"),
+    ):
         if needle in ua:
             return label
     return "Unknown device"

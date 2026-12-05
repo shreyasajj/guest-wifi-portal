@@ -13,8 +13,7 @@ BASE = "https://opn.test/api"
 
 
 def make(fake: FakeOPNsense | None = None, **kw) -> OPNsenseClient:
-    return OPNsenseClient("https://opn.test", "key", "secret", zone_id=0,
-                          transport=fake.transport() if fake else None, **kw)
+    return OPNsenseClient("https://opn.test", "key", "secret", zone_id=0, transport=fake.transport() if fake else None, **kw)
 
 
 def test_parse_list_field_variants():
@@ -28,7 +27,8 @@ def test_parse_list_field_variants():
 async def test_add_allowed_mac_exact_calls():
     respx.get(f"{BASE}/captiveportal/settings/search_zones").respond(json={"rows": [{"uuid": ZONE_UUID, "zoneid": "0"}]})
     respx.get(f"{BASE}/captiveportal/settings/get_zone/{ZONE_UUID}").respond(
-        json={"zone": {"allowedMACAddresses": {"11:22:33:44:55:66": {"value": "11:22:33:44:55:66", "selected": 1}}}})
+        json={"zone": {"allowedMACAddresses": {"11:22:33:44:55:66": {"value": "11:22:33:44:55:66", "selected": 1}}}}
+    )
     set_route = respx.post(f"{BASE}/captiveportal/settings/set_zone/{ZONE_UUID}").respond(json={"result": "saved"})
     reconf = respx.post(f"{BASE}/captiveportal/service/reconfigure").respond(json={"status": "ok"})
 
@@ -45,7 +45,8 @@ async def test_add_allowed_mac_exact_calls():
 async def test_add_existing_mac_is_noop():
     respx.get(f"{BASE}/captiveportal/settings/search_zones").respond(json={"rows": [{"uuid": ZONE_UUID, "zoneid": "0"}]})
     respx.get(f"{BASE}/captiveportal/settings/get_zone/{ZONE_UUID}").respond(
-        json={"zone": {"allowedMACAddresses": "aa:bb:cc:dd:ee:ff"}})
+        json={"zone": {"allowedMACAddresses": "aa:bb:cc:dd:ee:ff"}}
+    )
     set_route = respx.post(f"{BASE}/captiveportal/settings/set_zone/{ZONE_UUID}")
     assert await make().add_allowed_macs("aa:bb:cc:dd:ee:ff") is False
     assert not set_route.called
@@ -67,7 +68,8 @@ async def test_http_error_and_failed_save_raise():
     respx.get(f"{BASE}/captiveportal/settings/search_zones").respond(json={"rows": [{"uuid": ZONE_UUID, "zoneid": "0"}]})
     respx.get(f"{BASE}/captiveportal/settings/get_zone/{ZONE_UUID}").respond(json={"zone": {"allowedMACAddresses": ""}})
     respx.post(f"{BASE}/captiveportal/settings/set_zone/{ZONE_UUID}").respond(
-        json={"result": "failed", "validations": {"zone.allowedMACAddresses": "invalid"}})
+        json={"result": "failed", "validations": {"zone.allowedMACAddresses": "invalid"}}
+    )
     with pytest.raises(OPNsenseError, match="setZone failed"):
         await make().add_allowed_macs("aa:bb:cc:dd:ee:ff")
 
@@ -158,14 +160,36 @@ async def test_leases_all_backends():
     now = int(time.time())
     fake = FakeOPNsense()
     fake.leases["kea"] = [
-        {"address": "10.0.20.5", "hwaddr": "aa:bb:cc:dd:ee:01", "valid_lifetime": 3600, "expire": now + 3500,
-         "state": 0, "if": "vlan0.20", "if_name": "opt2", "hostname": "maya-iphone"},
-        {"address": "10.0.20.9", "hwaddr": "aa:bb:cc:dd:ee:09", "valid_lifetime": 3600, "expire": now - 10,
-         "state": 0, "if": "vlan0.20"},
+        {
+            "address": "10.0.20.5",
+            "hwaddr": "aa:bb:cc:dd:ee:01",
+            "valid_lifetime": 3600,
+            "expire": now + 3500,
+            "state": 0,
+            "if": "vlan0.20",
+            "if_name": "opt2",
+            "hostname": "maya-iphone",
+        },
+        {
+            "address": "10.0.20.9",
+            "hwaddr": "aa:bb:cc:dd:ee:09",
+            "valid_lifetime": 3600,
+            "expire": now - 10,
+            "state": 0,
+            "if": "vlan0.20",
+        },
     ]
     fake.leases["dnsmasq"] = [{"address": "10.0.20.6", "hwaddr": "aa:bb:cc:dd:ee:02", "expire": now + 100, "if": "vlan0.20"}]
-    fake.leases["isc"] = [{"address": "10.0.20.7", "mac": "aa:bb:cc:dd:ee:03", "starts": "2024/05/01 12:00:00 UTC",
-                           "ends": "2099/05/01 12:00:00 UTC", "state": "active", "if": "opt2"}]
+    fake.leases["isc"] = [
+        {
+            "address": "10.0.20.7",
+            "mac": "aa:bb:cc:dd:ee:03",
+            "starts": "2024/05/01 12:00:00 UTC",
+            "ends": "2099/05/01 12:00:00 UTC",
+            "state": "active",
+            "if": "opt2",
+        }
+    ]
     c = make(fake)
     kea = await c.get_leases("kea", ["vlan0.20"])
     assert kea[0].active and kea[0].starts == pytest.approx(now - 100, abs=2) and kea[0].hostname == "maya-iphone"
@@ -184,8 +208,11 @@ async def test_alias_mode_add_remove():
     access = AccessController(c, use_zone=False, use_alias=True)
     await access.allow("aa:bb:cc:dd:ee:ff")
     assert fake.alias == ["11:22:33:44:55:66", "aa:bb:cc:dd:ee:ff"]
-    assert ("POST", f"firewall/alias/set_item/{ALIAS_UUID}",
-            {"alias": {"content": "11:22:33:44:55:66\naa:bb:cc:dd:ee:ff"}}) in fake.calls
+    assert (
+        "POST",
+        f"firewall/alias/set_item/{ALIAS_UUID}",
+        {"alias": {"content": "11:22:33:44:55:66\naa:bb:cc:dd:ee:ff"}},
+    ) in fake.calls
     assert ("POST", "firewall/alias/reconfigure", {}) in fake.calls
     await access.remove("11:22:33:44:55:66")
     assert fake.alias == ["aa:bb:cc:dd:ee:ff"]
@@ -207,8 +234,9 @@ async def test_invalid_allowed_list_is_not_treated_as_empty(section, field, inva
         "invalid_type": {section: {field: 42}},
         "invalid_mac": {section: {field: "not-a-mac"}},
     }[invalid]
-    client = OPNsenseClient("https://opn.test", "key", "secret",
-                           transport=httpx.MockTransport(lambda request: httpx.Response(200, json=payload)))
+    client = OPNsenseClient(
+        "https://opn.test", "key", "secret", transport=httpx.MockTransport(lambda request: httpx.Response(200, json=payload))
+    )
     client._zone_uuid = ZONE_UUID
     client._alias_uuid = ALIAS_UUID
     with pytest.raises(OPNsenseError, match="Invalid"):

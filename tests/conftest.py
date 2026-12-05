@@ -94,8 +94,13 @@ def admin_client(app, settings):
     settings.admin_password_hash = PasswordHasher().hash("admin-test-password")
     with TestClient(app, client=(ADMIN_IP, 1)) as client:
         page = client.get("/admin/login")
-        result = client.post("/admin/login", data={
-            "username": settings.admin_username, "password": "admin-test-password", "csrf_token": csrf(page.text),
-        })
+        result = client.post(
+            "/admin/login",
+            data={
+                "username": settings.admin_username,
+                "password": "admin-test-password",
+                "csrf_token": csrf(page.text),
+            },
+        )
         assert result.status_code == 200 and result.url.path == "/admin"
         yield client
