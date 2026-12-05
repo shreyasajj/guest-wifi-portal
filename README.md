@@ -577,7 +577,7 @@ If the database itself cannot save the diagnostic, the guest still sees an error
 
 ```bash
 python3.12 -m venv .venv && . .venv/bin/activate
-pip install -r requirements-dev.txt
+pip install -r requirements-test.txt
 pytest -q                     # 98 tests, mocked OPNsense + CardDAV
 ```
 
