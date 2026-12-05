@@ -8,6 +8,7 @@ from dataclasses import dataclass
 
 from sqlmodel import Session, select
 
+from .blocksync import has_blocked_source
 from .db import session_scope
 from .diagnostics import set_step
 from .events import EventBus, audit
@@ -348,7 +349,10 @@ class DeviceService:
     async def adopt(
         self, session: Session, *, mac: str, contact: Contact, device_type: DeviceType, nickname: str | None, actor: str
     ) -> Registered:
-        """Assign an unidentified MAC to a person. Admin action: a phone replaces the old one."""
+        """Assign an unidentified MAC to a person. Admin action: a phone replaces the old one.
+        A MAC blocked by hand in OPNsense stays blocked once it has an owner."""
+        unknown = session.get(UnidentifiedDevice, mac)
+        was_blocked = bool(unknown and has_blocked_source(unknown))
         result = await self.register(
             session,
             contact=contact,
@@ -362,13 +366,18 @@ class DeviceService:
         )
         assert isinstance(result, Registered)
         audit(session, "device_adopted", actor=actor, target=mac, detail={"person": contact.uid})
+        if was_blocked:
+            await self.block_device(session, result.device, actor=actor)
         return result
 
     async def remove_unidentified(self, session: Session, mac: str, *, actor: str) -> None:
         set_step("Remove unidentified device access in OPNsense")
         await self.access.remove(mac)
-        set_step("Remove unidentified device from the database")
         row = session.get(UnidentifiedDevice, mac)
+        if row and has_blocked_source(row):
+            set_step("Remove unidentified device from the blocked alias")
+            await self.access.unblock(mac)
+        set_step("Remove unidentified device from the database")
         if row:
             session.delete(row)
             session.commit()

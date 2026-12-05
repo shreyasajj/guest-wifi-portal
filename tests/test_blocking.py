@@ -404,3 +404,39 @@ async def test_dashboard_block_during_reconcile_is_not_read_as_hand_removal(alia
     session.expire_all()
     assert session.get(Device, other.id).blocked
     assert opn.blocked_alias == [B]
+
+
+async def hand_block_unknown(services, opn, mac=X):
+    await run_reconcile(services)
+    opn.blocked_alias = [mac]
+    await run_reconcile(services)
+
+
+async def test_removing_blocked_unidentified_clears_alias(alias_mode, session, opn):
+    await hand_block_unknown(alias_mode, opn)
+    await alias_mode.devices.remove_unidentified(session, X, actor="admin")
+    assert opn.blocked_alias == []  # right away, not at the next reconcile
+    await run_reconcile(alias_mode)
+    session.expire_all()
+    assert opn.blocked_alias == []
+    assert session.get(UnidentifiedDevice, X) is None
+
+
+async def test_adopting_blocked_unidentified_keeps_it_blocked(alias_mode, session, opn):
+    await hand_block_unknown(alias_mode, opn)
+    await alias_mode.devices.adopt(session, mac=X, contact=MAYA, device_type=DeviceType.other, nickname=None, actor="admin")
+    await run_reconcile(alias_mode)
+    session.expire_all()
+    device = session.exec(select(Device).where(Device.mac == X)).one()
+    assert device.blocked
+    assert X not in opn.alias and opn.blocked_alias == [X]
+    assert session.get(UnidentifiedDevice, X) is None
+
+
+def test_unidentified_page_marks_hand_blocked_macs(admin_client, session):
+    session.add(UnidentifiedDevice(mac=X, sources="alias,blocked"))
+    session.commit()
+    html = admin_client.get("/admin/partials/unidentified").text
+    assert '<span class="pill bad">Blocked in OPNsense</span>' in html
+    assert '<span class="pill off">alias</span>' in html
+    assert "from OPNsense, remove its block and disconnect it?" in html

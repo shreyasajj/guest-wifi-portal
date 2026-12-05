@@ -65,12 +65,13 @@ def plan_block_sync(
     return plan
 
 
-def _has_blocked_source(row: UnidentifiedDevice) -> bool:
+def has_blocked_source(row: UnidentifiedDevice) -> bool:
+    """An unknown MAC that was added to the blocked alias by hand in OPNsense."""
     return BLOCKED_SOURCE in row.sources.split(",")
 
 
 def blocked_unidentified(session: Session) -> set[str]:
-    return {u.mac for u in session.exec(select(UnidentifiedDevice)).all() if _has_blocked_source(u)}
+    return {u.mac for u in session.exec(select(UnidentifiedDevice)).all() if has_blocked_source(u)}
 
 
 async def apply_hand_edits(services, session: Session) -> BlockSyncPlan | None:
