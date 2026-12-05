@@ -449,11 +449,12 @@ class AccessController:
                     await self.blocked_client.reconfigure_alias()
                 self._block_apply_pending = False
 
-    async def sync_blocks(self, macs: set[str] | Callable[[], set[str]]) -> None:
+    async def sync_blocks(self, macs: set[str] | Callable[[], set[str]]) -> set[str] | None:
+        """Make the blocked alias hold exactly `macs`; returns that set, or None without a blocked alias."""
         async with self._block_lock:
             if not self.blocked_client:
-                return
-            macs = macs() if callable(macs) else macs
+                return None
+            macs = set(macs() if callable(macs) else macs)
             current = await self.blocked_client.get_alias_macs()
             if current != macs:
                 self._block_apply_pending = True
@@ -465,6 +466,7 @@ class AccessController:
                 self._block_apply_pending = False
             if macs:
                 await self.clear_blocked_states(macs)
+            return macs
 
     async def clear_blocked_states(self, macs: set[str]) -> None:
         addresses = {row.ip for row in await self.client.get_arp() if row.mac in macs and not row.expired}

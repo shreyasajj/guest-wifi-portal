@@ -8,6 +8,7 @@ from datetime import datetime, timedelta
 
 from sqlmodel import Session, delete, select
 
+from .blocksync import BLOCKED_SOURCE, apply_hand_edits, blocked_unidentified, save_snapshot
 from .db import session_scope
 from .devices import device_payload
 from .diagnostics import diagnostic_context, record_failure, set_step
@@ -164,6 +165,8 @@ def plan_reconcile(
 async def run_reconcile(services) -> ReconcilePlan:
     access = services.access
     with session_scope() as session:
+        # Hand edits of the blocked alias go into the DB first, so everything below sees them.
+        await apply_hand_edits(services, session)
         # Read the DB before OPNsense. Registration writes to OPNsense first and the DB second,
         # so a device that is in this snapshot is already in the allowed list we read next.
         # The other order could revoke a guest who signed in between the two reads.
@@ -191,10 +194,13 @@ async def run_reconcile(services) -> ReconcilePlan:
             # not clear a block that an admin saved while this worker was waiting.
             session.expire_all()
             owners = {p.contact_uid for p in session.exec(select(Person).where(Person.blocked == True)).all()}
-            return {d.mac for d in session.exec(select(Device)).all() if d.blocked or d.person_uid in owners}
+            devices_blocked = {d.mac for d in session.exec(select(Device)).all() if d.blocked or d.person_uid in owners}
+            return devices_blocked | blocked_unidentified(session)
 
         set_step("Synchronize persistent internet blocks in OPNsense")
-        await access.sync_blocks(current_blocks)
+        written = await access.sync_blocks(current_blocks)
+        if written is not None:
+            save_snapshot(session, written)
         set_step("Read allowed devices from OPNsense")
         allowed = await access.allowed()
         set_step("Read active captive portal sessions")
@@ -229,6 +235,9 @@ async def run_reconcile(services) -> ReconcilePlan:
             audit(session, "reconciler_disconnect", target=sid)
 
         set_step("Save unidentified devices")
+        for mac in blocked_unidentified(session) & (written or set()):
+            entry = plan.unidentified.setdefault(mac, {"sources": set(), "ip": None, "session_id": None})
+            entry["sources"].add(BLOCKED_SOURCE)
         now = utcnow()
         existing = {u.mac: u for u in session.exec(select(UnidentifiedDevice)).all()}
         for mac, info in plan.unidentified.items():

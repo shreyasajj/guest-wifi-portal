@@ -18,7 +18,14 @@ def plan(alias, snapshot, device_blocked=(), person_blocked=(), unidentified_blo
 
 def test_first_run_without_snapshot_changes_nothing():
     p = plan({X}, None, device_blocked={A})
-    assert (p.added_known, p.added_unknown, p.removed_direct, p.removed_person, p.wipe) == (set(), set(), set(), set(), False)
+    assert (p.added_known, p.added_unknown, p.removed_direct, p.removed_person, p.removed_unknown, p.wipe) == (
+        set(),
+        set(),
+        set(),
+        set(),
+        set(),
+        False,
+    )
 
 
 def test_hand_added_known_and_unknown():
@@ -61,3 +68,8 @@ def test_already_blocked_macs_are_not_added():
     p = plan({A, X}, set(), device_blocked={A}, unidentified_blocked={X}, known={A})
     assert p.added_known == set()
     assert p.added_unknown == set()
+
+
+def test_hand_removed_unknown_mac_is_reported():
+    p = plan(set(), {X}, unidentified_blocked={X})
+    assert p.removed_unknown == {X}

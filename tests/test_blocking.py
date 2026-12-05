@@ -7,8 +7,9 @@ from sqlmodel import Session, select
 
 from app.db import init_engine
 from app.devices import DeviceBlocked
+from app.macs import normalize_mac
 from app.matching import Contact
-from app.models import Device, DeviceType, Person
+from app.models import AliasSnapshot, AuditLog, Device, DeviceType, Person, UnidentifiedDevice
 from app.opnsense import OPNsenseClient, OPNsenseError
 from app.services import build_services
 from app.views import devices_view, people_view, status_view
@@ -18,6 +19,7 @@ from .conftest import GUEST_MAC, csrf
 from .test_flow import login
 
 A, B = GUEST_MAC, "aa:bb:cc:00:00:02"
+C, X = "aa:bb:cc:00:00:03", "aa:bb:cc:00:00:99"
 MAYA = Contact("u1", "Maya Chen", ["+14155550142"], [])
 SAM = Contact("u2", "Sam Rivera", ["+14155550199"], [])
 
@@ -134,12 +136,15 @@ async def test_enforcement_failure_retains_block_and_retries(blocking, session, 
 
 async def test_blocks_are_reenforced_if_manually_changed_in_opnsense(blocking, session, opn):
     device = await register(blocking, session)
+    other = await register(blocking, session, B, DeviceType.other)
     await blocking.devices.block_device(session, device, actor="admin")
-    opn.blocked_alias = []
+    await blocking.devices.block_device(session, other, actor="admin")
+    await run_reconcile(blocking)
+    opn.blocked_alias = []  # both blocks vanish at once: treated as a wipe, not as two unblocks
     opn.allowed = [A]
     opn.sessions = [{"sessionId": "s-a", "macAddress": A, "ipAddress": "10.0.20.50", "userName": ""}]
     await run_reconcile(blocking)
-    assert opn.allowed == [] and opn.sessions == [] and opn.blocked_alias == [A]
+    assert opn.allowed == [] and opn.sessions == [] and opn.blocked_alias == [A, B]
     assert session.get(Device, device.id).blocked
 
 
@@ -275,3 +280,127 @@ async def test_sign_in_cannot_overwrite_block_saved_during_network_grant(blockin
     session.expire_all()
     assert session.exec(select(Device)).one().blocked
     assert opn.allowed == [] and opn.blocked_alias == [A]
+
+
+# ------------------------------------------------- two-way sync of the blocked alias
+@pytest.fixture
+def alias_mode(blocking):
+    """ACCESS_MODE=alias: no captive portal, access through GUEST_AUTH_MACS only."""
+    blocking.settings.access_mode = "alias"
+    blocking.access.use_zone, blocking.access.use_alias = False, True
+    return blocking
+
+
+def audits(session, action):
+    session.expire_all()
+    return session.exec(select(AuditLog).where(AuditLog.action == action)).all()
+
+
+async def test_hand_added_block_marks_known_device_blocked(alias_mode, session, opn):
+    device = await register(alias_mode, session)
+    await run_reconcile(alias_mode)  # first sync stores the snapshot
+    assert opn.alias == [A]
+    opn.blocked_alias = [A.upper().replace(":", "-")]  # typed by hand, in another format
+    await run_reconcile(alias_mode)
+    session.expire_all()
+    assert session.get(Device, device.id).blocked
+    assert opn.alias == []
+    assert [normalize_mac(m) for m in opn.blocked_alias] == [A]
+    assert [a.actor for a in audits(session, "device_blocked")] == ["opnsense"]
+
+
+async def test_hand_added_unknown_mac_is_tracked_as_blocked_unidentified(alias_mode, session, opn):
+    await run_reconcile(alias_mode)
+    opn.blocked_alias = [X]
+    opn.alias = [X]
+    await run_reconcile(alias_mode)
+    session.expire_all()
+    assert "blocked" in session.get(UnidentifiedDevice, X).sources.split(",")
+    assert X not in opn.alias and opn.blocked_alias == [X]
+    await run_reconcile(alias_mode)
+    session.expire_all()
+    assert session.get(UnidentifiedDevice, X).sources == "blocked"
+    assert opn.blocked_alias == [X]
+
+
+async def test_hand_removed_block_unblocks_device(alias_mode, session, opn):
+    device = await register(alias_mode, session)
+    await alias_mode.devices.block_device(session, device, actor="admin")
+    await run_reconcile(alias_mode)
+    opn.blocked_alias = []
+    await run_reconcile(alias_mode)
+    session.expire_all()
+    assert not session.get(Device, device.id).blocked
+    assert opn.blocked_alias == []
+    assert [a.actor for a in audits(session, "device_unblocked")] == ["opnsense"]
+
+
+async def test_hand_removed_unknown_block_forgets_it(alias_mode, session, opn):
+    await run_reconcile(alias_mode)
+    opn.blocked_alias = [X]
+    await run_reconcile(alias_mode)
+    opn.blocked_alias = []
+    await run_reconcile(alias_mode)
+    session.expire_all()
+    assert session.get(UnidentifiedDevice, X) is None
+    assert opn.blocked_alias == []
+
+
+async def test_hand_removed_person_block_is_restored(alias_mode, session, opn):
+    await register(alias_mode, session)
+    await alias_mode.devices.revoke_person(session, session.get(Person, "u1"), actor="admin")
+    await run_reconcile(alias_mode)
+    opn.blocked_alias = []
+    await run_reconcile(alias_mode)
+    session.expire_all()
+    assert opn.blocked_alias == [A]
+    assert session.get(Person, "u1").blocked
+
+
+async def test_mass_removal_restores_and_flags_review(alias_mode, session, opn):
+    for mac in (A, B, C):
+        await alias_mode.devices.block_device(session, await register(alias_mode, session, mac, DeviceType.other), actor="admin")
+    await run_reconcile(alias_mode)
+    opn.blocked_alias = []
+    await run_reconcile(alias_mode)
+    session.expire_all()
+    assert sorted(opn.blocked_alias) == [A, B, C]
+    assert all(d.blocked for d in session.exec(select(Device)).all())
+    flagged = audits(session, "block_alias_restored")
+    assert len(flagged) == 1 and flagged[0].needs_review
+
+
+async def test_first_reconcile_without_snapshot_keeps_db_blocks(alias_mode, session, opn):
+    device = await register(alias_mode, session)
+    await alias_mode.devices.block_device(session, device, actor="admin")
+    assert session.get(AliasSnapshot, "blocked") is None
+    opn.blocked_alias = []
+    await run_reconcile(alias_mode)
+    session.expire_all()
+    assert opn.blocked_alias == [A]
+    assert session.get(Device, device.id).blocked
+    assert session.get(AliasSnapshot, "blocked").macs == {A}
+
+
+async def test_dashboard_block_during_reconcile_is_not_read_as_hand_removal(alias_mode, session, opn, monkeypatch):
+    await register(alias_mode, session)
+    other = await register(alias_mode, session, B, DeviceType.other)
+    await run_reconcile(alias_mode)
+    client = alias_mode.access.blocked_client
+    original = client.get_alias_macs
+    calls = []
+
+    async def read_then_admin_blocks():
+        macs = await original()
+        if not calls:
+            calls.append(1)
+            await alias_mode.devices.block_device(session, other, actor="admin")
+        return macs
+
+    monkeypatch.setattr(client, "get_alias_macs", read_then_admin_blocks)
+    await run_reconcile(alias_mode)
+    monkeypatch.setattr(client, "get_alias_macs", original)
+    await run_reconcile(alias_mode)
+    session.expire_all()
+    assert session.get(Device, other.id).blocked
+    assert opn.blocked_alias == [B]

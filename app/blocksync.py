@@ -7,10 +7,21 @@ writes are not mistaken for hand edits.
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
+
+from sqlmodel import Session, select
+
+from .diagnostics import set_step
+from .events import audit
+from .models import AliasSnapshot, Device, Person, UnidentifiedDevice, utcnow
 
 # The snapshot of the blocked alias in the AliasSnapshot table.
 SNAPSHOT_NAME = "blocked"
+# UnidentifiedDevice source of an unknown MAC blocked by hand in OPNsense.
+BLOCKED_SOURCE = "blocked"
+# Audit actor for changes that come from hand edits in OPNsense.
+OPNSENSE_ACTOR = "opnsense"
 
 
 @dataclass
@@ -19,6 +30,7 @@ class BlockSyncPlan:
     added_unknown: set[str] = field(default_factory=set)  # hand-added, unknown MAC: track as blocked unidentified
     removed_direct: set[str] = field(default_factory=set)  # hand-removed, device blocked directly: unblock it
     removed_person: set[str] = field(default_factory=set)  # hand-removed, only its person is blocked: write back
+    removed_unknown: set[str] = field(default_factory=set)  # hand-removed unknown MAC: forget its block
     wipe: bool = False  # most of the alias vanished at once: restore it instead of unblocking
 
 
@@ -49,4 +61,95 @@ def plan_block_sync(
         return plan
     plan.removed_direct = removed & device_blocked
     plan.removed_person = (removed & person_blocked) - device_blocked
+    plan.removed_unknown = removed & unidentified_blocked
     return plan
+
+
+def _has_blocked_source(row: UnidentifiedDevice) -> bool:
+    return BLOCKED_SOURCE in row.sources.split(",")
+
+
+def blocked_unidentified(session: Session) -> set[str]:
+    return {u.mac for u in session.exec(select(UnidentifiedDevice)).all() if _has_blocked_source(u)}
+
+
+async def apply_hand_edits(services, session: Session) -> BlockSyncPlan | None:
+    """Carry hand edits of the blocked alias into the dashboard. Runs before the reconciler writes the
+    alias back, so the write keeps them. None when no blocked alias is configured."""
+    client = services.access.blocked_client
+    if client is None:
+        return None
+    # Read the alias before the database: a block saved in between is then already in the DB and is
+    # not mistaken for a MAC removed by hand.
+    set_step("Read the blocked-MAC alias")
+    alias = await client.get_alias_macs()
+    session.expire_all()
+    row = session.get(AliasSnapshot, SNAPSHOT_NAME)
+    devices = {d.mac: d for d in session.exec(select(Device)).all()}
+    owners = {p.contact_uid for p in session.exec(select(Person).where(Person.blocked == True)).all()}
+    plan = plan_block_sync(
+        alias,
+        row.macs if row else None,
+        device_blocked={m for m, d in devices.items() if d.blocked},
+        person_blocked={m for m, d in devices.items() if d.person_uid in owners},
+        unidentified_blocked=blocked_unidentified(session),
+        known=set(devices),
+    )
+
+    for mac in sorted(plan.added_known):
+        set_step("Block a device added to the blocked alias in OPNsense")
+        await services.devices.block_device(session, devices[mac], actor=OPNSENSE_ACTOR)
+    for mac in sorted(plan.added_unknown):
+        set_step("Track an unknown MAC added to the blocked alias in OPNsense")
+        now = utcnow()
+        unknown = session.get(UnidentifiedDevice, mac)
+        if unknown is None:
+            unknown = UnidentifiedDevice(mac=mac, first_seen=now)
+        sources = set(filter(None, unknown.sources.split(","))) | {BLOCKED_SOURCE}
+        unknown.sources, unknown.last_seen = ",".join(sorted(sources)), now
+        session.add(unknown)
+        session.commit()
+        audit(session, "unidentified_found", actor=OPNSENSE_ACTOR, target=mac, detail={"sources": unknown.sources})
+        services.bus.publish(session, "unidentified_device", {"mac": mac, "ip": unknown.ip, "sources": unknown.sources})
+        await services.access.block(mac)
+    for mac in sorted(plan.removed_direct):
+        set_step("Unblock a device removed from the blocked alias in OPNsense")
+        await services.devices.unblock_device(session, devices[mac], actor=OPNSENSE_ACTOR)
+    for mac in sorted(plan.removed_unknown):
+        set_step("Forget an unknown MAC removed from the blocked alias in OPNsense")
+        unknown = session.get(UnidentifiedDevice, mac)
+        sources = set(filter(None, unknown.sources.split(","))) - {BLOCKED_SOURCE}
+        if sources:
+            unknown.sources = ",".join(sorted(sources))
+            session.add(unknown)
+        else:
+            session.delete(unknown)
+        session.commit()
+        audit(session, "unidentified_unblocked", actor=OPNSENSE_ACTOR, target=mac)
+    if plan.removed_person:
+        audit(
+            session,
+            "person_block_reapplied",
+            actor=OPNSENSE_ACTOR,
+            detail={"macs": sorted(plan.removed_person), "reason": "the owner is blocked; unblock the person instead"},
+        )
+    if plan.wipe:
+        audit(
+            session,
+            "block_alias_restored",
+            actor=OPNSENSE_ACTOR,
+            needs_review=True,
+            detail={
+                "removed": sorted((row.macs if row else set()) - alias),
+                "reason": "most of the blocked alias vanished at once; restored from the dashboard",
+            },
+        )
+    return plan
+
+
+def save_snapshot(session: Session, macs: set[str]) -> None:
+    row = session.get(AliasSnapshot, SNAPSHOT_NAME) or AliasSnapshot(name=SNAPSHOT_NAME)
+    row.macs_json = json.dumps(sorted(macs))
+    row.updated_at = utcnow()
+    session.add(row)
+    session.commit()
