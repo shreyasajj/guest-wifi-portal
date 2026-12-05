@@ -6,7 +6,7 @@
 <tr>
   <td class="mono">{{ u.mac }}</td>
   <td class="mono">{{ u.ip or '—' }}</td>
-  <td>{% for s in u.sources %}<span class="pill off">{{ {'zone':'allowed MACs','alias':'alias','session':'session'}[s] }}</span> {% endfor %}</td>
+  <td>{% for s in u.sources %}{% if s == 'blocked' %}<span class="pill bad">Blocked in OPNsense</span>{% else %}<span class="pill off">{{ {'zone':'allowed MACs','alias':'alias','session':'session'}[s] }}</span>{% endif %} {% endfor %}</td>
   <td>{{ u.first_seen[:16].replace('T', ' ') }}</td>
   <td>
     {% if contacts %}
@@ -21,7 +21,7 @@
     </form>
     {% else %}<span style="color:var(--muted)">Contacts unavailable</span>{% endif %}
   </td>
-  <td><button class="chip danger" hx-post="/admin/unidentified/{{ u.mac }}/remove" hx-target="#flash" hx-confirm="Remove {{ u.mac }} from OPNsense and disconnect it?">Remove</button></td>
+  <td><button class="chip danger" hx-post="/admin/unidentified/{{ u.mac }}/remove" hx-target="#flash" hx-confirm="Remove {{ u.mac }} from OPNsense{% if 'blocked' in u.sources %}, remove its block{% endif %} and disconnect it?">Remove</button></td>
 </tr>
 {% endfor %}
 </tbody></table></div>

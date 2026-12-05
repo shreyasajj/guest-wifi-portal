@@ -102,8 +102,11 @@ def parse_list_field(value: Any) -> list[str]:
     return [p.strip() for p in parts if p and p.strip()]
 
 
-def _allowed_macs(data: Any, section: str, field: str) -> set[str]:
-    """A malformed response must never look like an intentionally emptied allowed list."""
+def _allowed_macs(data: Any, section: str, field: str, invalid: set[str] | None = None) -> set[str]:
+    """A malformed response must never look like an intentionally emptied allowed list.
+
+    With `invalid`, entries that are not MAC addresses (typos in a hand-edited alias) are collected
+    there and skipped instead of failing the whole read, as long as at least one entry is valid."""
     values = data.get(section) if isinstance(data, dict) else None
     if not isinstance(values, dict) or field not in values:
         raise OPNsenseError(f"Invalid allowed-MAC response: missing {section}.{field}")
@@ -113,9 +116,16 @@ def _allowed_macs(data: Any, section: str, field: str) -> set[str]:
     macs = set()
     for value in parse_list_field(raw):
         mac = normalize_mac(value)
+        if not mac and invalid is not None:
+            invalid.add(value)
+            continue
         if not mac:
             raise OPNsenseError(f"Invalid MAC address in {section}.{field}")
         macs.add(mac)
+    if invalid and not macs:
+        # Nothing valid at all looks like a garbled alias, not a typo: treating it as empty would
+        # delete every registered device.
+        raise OPNsenseError(f"Invalid MAC address in {section}.{field}")
     return macs
 
 
@@ -163,6 +173,10 @@ class OPNsenseClient:
         )
         self._zone_uuid: str | None = None
         self._alias_uuid: str | None = None
+        # Entries of the alias that are not MAC addresses, as of the last read, and those already
+        # reported in the audit log.
+        self.invalid_alias_entries: set[str] = set()
+        self.reported_invalid_entries: set[str] = set()
         self._zone_lock = asyncio.Lock()
         self._alias_lock = asyncio.Lock()
 
@@ -373,7 +387,10 @@ class OPNsenseClient:
     async def get_alias_macs(self) -> set[str]:
         uuid = await self.alias_uuid()
         data = await self._get(f"firewall/alias/get_item/{uuid}")
-        return _allowed_macs(data, "alias", "content")
+        invalid: set[str] = set()
+        macs = _allowed_macs(data, "alias", "content", invalid)
+        self.invalid_alias_entries = invalid
+        return macs
 
     async def _write_alias_macs(self, macs: Iterable[str]) -> None:
         uuid = await self.alias_uuid()
@@ -406,6 +423,10 @@ class OPNsenseClient:
             return True
 
 
+def _normalized(macs: Iterable[str]) -> set[str]:
+    return {m for m in (normalize_mac(x) for x in macs) if m}
+
+
 class AccessController:
     """Grants or removes access according to ACCESS_MODE (zone, alias or both)."""
 
@@ -414,6 +435,9 @@ class AccessController:
         self.use_zone = use_zone
         self.use_alias = use_alias
         self.blocked_client = blocked_client
+        # Records each successful write of the blocked alias (blocksync.SnapshotStore), so hand
+        # edits in OPNsense can be told apart from the portal's own changes.
+        self.block_snapshot = None
         self._block_lock = asyncio.Lock()
         self._block_apply_pending = True
 
@@ -432,6 +456,8 @@ class AccessController:
                 if not await self.blocked_client.add_alias_macs(*macs):
                     await self.blocked_client.reconfigure_alias()
                 self._block_apply_pending = False
+                if self.block_snapshot:
+                    self.block_snapshot.update(added=_normalized(macs))
             await self.remove(*macs)
             if self.blocked_client:
                 await self.clear_blocked_states(set(macs))
@@ -448,12 +474,21 @@ class AccessController:
                 if not await self.blocked_client.remove_alias_macs(*macs):
                     await self.blocked_client.reconfigure_alias()
                 self._block_apply_pending = False
+                if self.block_snapshot:
+                    self.block_snapshot.update(removed=_normalized(macs))
 
-    async def sync_blocks(self, macs: set[str] | Callable[[], set[str]]) -> None:
+    async def read_blocked_alias(self) -> tuple[set[str], set[str] | None]:
+        """The blocked alias and its snapshot, read together so no portal write falls in between."""
+        async with self._block_lock:
+            alias = await self.blocked_client.get_alias_macs()
+            return alias, self.block_snapshot.load() if self.block_snapshot else None
+
+    async def sync_blocks(self, macs: set[str] | Callable[[], set[str]]) -> set[str] | None:
+        """Make the blocked alias hold exactly `macs`; returns that set, or None without a blocked alias."""
         async with self._block_lock:
             if not self.blocked_client:
-                return
-            macs = macs() if callable(macs) else macs
+                return None
+            macs = set(macs() if callable(macs) else macs)
             current = await self.blocked_client.get_alias_macs()
             if current != macs:
                 self._block_apply_pending = True
@@ -463,8 +498,12 @@ class AccessController:
                 # Retry applying a previously saved alias if its earlier reconfigure failed.
                 await self.blocked_client.reconfigure_alias()
                 self._block_apply_pending = False
+            # Record the alias before clearing states: it is written even if that fails.
+            if self.block_snapshot:
+                self.block_snapshot.replace(macs)
             if macs:
                 await self.clear_blocked_states(macs)
+            return macs
 
     async def clear_blocked_states(self, macs: set[str]) -> None:
         addresses = {row.ip for row in await self.client.get_arp() if row.mac in macs and not row.expired}

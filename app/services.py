@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from .approvals import ApprovalService
+from .blocksync import SnapshotStore
 from .carddav import CardDAVClient
 from .config import Settings
 from .devices import DeviceService
@@ -52,6 +53,7 @@ def build_services(st: Settings, *, opn_transport=None, carddav_transport=None) 
             transport=opn_transport,
         )
     access = AccessController(opn, use_zone=st.uses_zone, use_alias=st.uses_alias, blocked_client=blocked_client)
+    access.block_snapshot = SnapshotStore()
     carddav = CardDAVClient(
         st.carddav_url,
         st.carddav_user,
