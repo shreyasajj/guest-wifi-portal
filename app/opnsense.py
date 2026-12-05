@@ -106,7 +106,7 @@ def _allowed_macs(data: Any, section: str, field: str, invalid: set[str] | None 
     """A malformed response must never look like an intentionally emptied allowed list.
 
     With `invalid`, entries that are not MAC addresses (typos in a hand-edited alias) are collected
-    there and skipped instead of failing the whole read."""
+    there and skipped instead of failing the whole read, as long as at least one entry is valid."""
     values = data.get(section) if isinstance(data, dict) else None
     if not isinstance(values, dict) or field not in values:
         raise OPNsenseError(f"Invalid allowed-MAC response: missing {section}.{field}")
@@ -122,6 +122,10 @@ def _allowed_macs(data: Any, section: str, field: str, invalid: set[str] | None 
         if not mac:
             raise OPNsenseError(f"Invalid MAC address in {section}.{field}")
         macs.add(mac)
+    if invalid and not macs:
+        # Nothing valid at all looks like a garbled alias, not a typo: treating it as empty would
+        # delete every registered device.
+        raise OPNsenseError(f"Invalid MAC address in {section}.{field}")
     return macs
 
 
