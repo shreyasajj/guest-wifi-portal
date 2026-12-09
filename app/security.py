@@ -77,11 +77,28 @@ def current_admin(request: Request) -> dict | None:
     return request.session.get("admin")
 
 
-def require_api_token(request: Request) -> str:
-    require_admin_network(request)
+def _bearer(request: Request) -> str:
     auth = request.headers.get("authorization", "")
-    token = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
-    tokens = request.app.state.services.settings.api_token_list
-    if token and any(hmac.compare_digest(token, t) for t in tokens):
+    return auth[7:].strip() if auth.lower().startswith("bearer ") else ""
+
+
+def _token_in(token: str, tokens: list[str]) -> bool:
+    return bool(token) and any(hmac.compare_digest(token, t) for t in tokens)
+
+
+def require_api_token(request: Request) -> str:
+    """API_TOKENS, plus API_ACCESS_ADMIN_TOKENS (which may do everything an API token can)."""
+    require_admin_network(request)
+    st = request.app.state.services.settings
+    token = _bearer(request)
+    if _token_in(token, st.api_token_list) or _token_in(token, st.access_admin_token_list):
         return "home_assistant"
     raise HTTPException(status_code=401, detail="invalid token", headers={"WWW-Authenticate": "Bearer"})
+
+
+def require_access_admin_token(request: Request) -> str:
+    """Changing access levels needs a token from API_ACCESS_ADMIN_TOKENS; API_TOKENS are not enough."""
+    require_api_token(request)
+    if _token_in(_bearer(request), request.app.state.services.settings.access_admin_token_list):
+        return "api_access_admin"
+    raise HTTPException(status_code=403, detail="this token may not change access levels")

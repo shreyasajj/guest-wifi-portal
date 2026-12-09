@@ -28,6 +28,29 @@ class DeviceType(str, Enum):
     other = "other"
 
 
+class AccessLevel(str, Enum):
+    """What a person's devices may reach through Traefik ForwardAuth. Ordered: each level includes the ones
+    before it. Not an admin role: it grants no rights in the portal, OPNsense or any application."""
+
+    standard = "standard"
+    elevated = "elevated"
+
+    @property
+    def rank(self) -> int:
+        return list(AccessLevel).index(self)
+
+    def satisfies(self, required: AccessLevel) -> bool:
+        return self.rank >= required.rank
+
+
+def access_level_of(value: str | None) -> AccessLevel:
+    """Stored value -> AccessLevel. Anything unknown counts as standard, never as more."""
+    try:
+        return AccessLevel(value)
+    except ValueError:
+        return AccessLevel.standard
+
+
 class ApprovalStatus(str, Enum):
     pending = "pending"
     approved = "approved"
@@ -49,6 +72,9 @@ class Person(SQLModel, table=True):
     email: str | None = None
     blocked: bool = False
     blocked_at: datetime | None = None
+    # Changed only by an administrator (dashboard or an access-admin API token); sign-in, contact sync and
+    # reconciliation never touch it. A person deleted and recreated starts at standard again.
+    access_level: str = AccessLevel.standard.value
     home: bool = False
     home_changed_at: datetime | None = None
     created_at: datetime = Field(default_factory=utcnow)

@@ -67,6 +67,16 @@ class Settings(BaseSettings):
 
     # --- API (Home Assistant) ---
     api_tokens: str = ""
+    # Tokens that may also change a person's access level through the API. Tokens in API_TOKENS can't.
+    api_access_admin_tokens: str = ""
+
+    # --- Traefik ForwardAuth (/auth/verify) ---
+    # Client networks that pass every ForwardAuth check, elevated included, without a registered device.
+    # Never put the guest network or the reverse proxy's own address here.
+    forward_auth_trusted_networks: str = ""
+    # How long the ARP/NDP table (IP -> MAC) is reused between checks. Access levels and blocks are read
+    # from the database on every check; this only bounds how often OPNsense is asked for neighbors.
+    forward_auth_neighbor_cache_seconds: int = 5
 
     # --- approvals ---
     approval_ttl_seconds: int = 600
@@ -105,6 +115,14 @@ class Settings(BaseSettings):
     @property
     def api_token_list(self) -> list[str]:
         return _split(self.api_tokens)
+
+    @property
+    def access_admin_token_list(self) -> list[str]:
+        return _split(self.api_access_admin_tokens)
+
+    @property
+    def forward_auth_trusted(self):
+        return _networks(self.forward_auth_trusted_networks)
 
     @property
     def oidc_group_list(self) -> list[str]:

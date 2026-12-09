@@ -1,0 +1,130 @@
+"""Traefik ForwardAuth: may the device behind this request reach a guest-protected site?
+
+Traefik calls `/auth/verify` (see routes/forwardauth.py) for every request to a protected router. The
+device is found from the client IP (trusted X-Forwarded-For -> ARP/NDP -> MAC), then its owner's access
+level is read from the database on every check, so a grant, revoke or block applies to the next request.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import ipaddress
+import logging
+import time
+from dataclasses import dataclass
+from urllib.parse import parse_qsl
+
+from sqlmodel import Session, select
+
+from .devices import device_is_blocked
+from .models import AccessLevel, Device, Person, access_level_of
+from .opnsense import OPNsenseClient
+
+log = logging.getLogger(__name__)
+
+PARAM = "required_access"
+
+
+class InvalidRequiredAccess(ValueError):
+    """The middleware's address has a missing-or-unknown parameter: deny instead of guessing a level."""
+
+
+def parse_required_access(query: str) -> AccessLevel:
+    """The level the Traefik middleware asks for, from the query string of its configured address.
+
+    No query means standard. Any other parameter, a repeated `required_access` or an unknown value is
+    rejected: a typo such as `required_acess=elevated` must never quietly become a standard check."""
+    try:
+        pairs = parse_qsl(query, keep_blank_values=True, strict_parsing=bool(query))
+    except ValueError as exc:
+        raise InvalidRequiredAccess("malformed query string") from exc
+    keys = [key for key, _ in pairs]
+    if any(key != PARAM for key in keys):
+        raise InvalidRequiredAccess("unknown parameter")
+    if len(pairs) > 1:
+        raise InvalidRequiredAccess("required_access given more than once")
+    if not pairs:
+        return AccessLevel.standard
+    try:
+        return AccessLevel(pairs[0][1])
+    except ValueError as exc:
+        raise InvalidRequiredAccess("unknown access level") from exc
+
+
+def _ip(value: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    try:
+        address = ipaddress.ip_address(value.split("%", 1)[0].strip())
+    except ValueError:
+        return None
+    mapped = getattr(address, "ipv4_mapped", None)
+    return mapped or address
+
+
+class NeighborResolver:
+    """IP -> MAC from the OPNsense ARP (IPv4) and NDP (IPv6) tables of the guest interfaces.
+
+    The tables are reused for `ttl` seconds so a page with many assets costs one OPNsense round trip,
+    and concurrent checks share one fetch. Only the IP -> MAC mapping is cached, never a decision."""
+
+    def __init__(self, client: OPNsenseClient, interfaces: list[str] | None, ttl: float):
+        self.client = client
+        self.interfaces = interfaces or None
+        self.ttl = ttl
+        self._table: dict = {}
+        self._fetched = float("-inf")
+        self._lock = asyncio.Lock()
+
+    async def _refresh(self) -> dict:
+        table = {}
+        for entry in await self.client.get_arp(self.interfaces):
+            address = _ip(entry.ip)
+            if address is not None and not entry.expired:
+                table[address] = entry.mac
+        for entry in await self.client.get_ndp(self.interfaces):
+            address = _ip(entry.ip)
+            if address is not None and not address.is_link_local:
+                table[address] = entry.mac
+        return table
+
+    async def mac_for(self, ip: str) -> str | None:
+        address = _ip(ip)
+        if address is None:
+            return None
+        async with self._lock:
+            if time.monotonic() - self._fetched >= self.ttl:
+                self._table = await self._refresh()  # an OPNsense error propagates: the caller denies
+                self._fetched = time.monotonic()
+            return self._table.get(address)
+
+    def forget(self) -> None:
+        self._fetched = float("-inf")
+
+
+@dataclass(frozen=True)
+class Decision:
+    allowed: bool
+    # registered: a known, active device (so a denial means "not enough access", not "sign in first")
+    registered: bool
+    reason: str
+    level: AccessLevel | None = None
+
+
+def decide(session: Session, mac: str | None, required: AccessLevel) -> Decision:
+    """Fresh from the database every time. Blocks and revocations win over any access level."""
+    if not mac:
+        return Decision(False, False, "unknown_device")
+    device = session.exec(select(Device).where(Device.mac == mac)).first()
+    if device is None:
+        return Decision(False, False, "unknown_device")
+    if device_is_blocked(session, mac):
+        return Decision(False, False, "blocked")
+    if device.revoked:
+        return Decision(False, False, "revoked")
+    person = session.get(Person, device.person_uid) if device.person_uid else None
+    if device.person_uid and person is None:
+        return Decision(False, False, "owner_missing")
+    # A device without an owner never gets more than standard.
+    level = access_level_of(person.access_level) if person else AccessLevel.standard
+    if not level.satisfies(required):
+        return Decision(False, True, "insufficient_access", level)
+    return Decision(True, True, "ok", level)

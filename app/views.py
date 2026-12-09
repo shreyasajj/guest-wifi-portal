@@ -12,10 +12,21 @@ from sqlmodel import Session, col, select
 from .approvals import request_payload
 from .db import session_scope
 from .devices import device_payload
-from .models import ApprovalRequest, ApprovalStatus, Device, DeviceType, Event, Person, UnidentifiedDevice, iso
+from .models import (
+    AccessLevel,
+    ApprovalRequest,
+    ApprovalStatus,
+    Device,
+    DeviceType,
+    Event,
+    Person,
+    UnidentifiedDevice,
+    access_level_of,
+    iso,
+)
 
 
-def people_view(session: Session, include_blocked: bool = True) -> list[dict]:
+def people_view(session: Session, include_blocked: bool = True, access_level: AccessLevel | None = None) -> list[dict]:
     devices = session.exec(select(Device)).all()
     by_person: dict[str, list[Device]] = {}
     for d in devices:
@@ -26,6 +37,9 @@ def people_view(session: Session, include_blocked: bool = True) -> list[dict]:
         ds = by_person.get(p.contact_uid, [])
         if not include_blocked and (p.blocked or not any(not d.revoked and not d.blocked for d in ds)):
             continue
+        level = access_level_of(p.access_level)
+        if access_level is not None and level != access_level:
+            continue
         phone = next((d for d in ds if d.type == DeviceType.phone.value and not d.revoked and not d.blocked), None)
         out.append(
             {
@@ -34,6 +48,7 @@ def people_view(session: Session, include_blocked: bool = True) -> list[dict]:
                 "phones": p.phones,
                 "email": p.email,
                 "blocked": p.blocked,
+                "access_level": level.value,
                 "home": p.home and not p.blocked and phone is not None,
                 "home_changed_at": iso(p.home_changed_at) if p.home_changed_at else None,
                 "tracked_device_mac": phone.mac if phone else None,

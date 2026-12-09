@@ -13,7 +13,7 @@ from .db import session_scope
 from .diagnostics import set_step
 from .events import EventBus, audit
 from .matching import Contact
-from .models import Device, DeviceType, Person, UnidentifiedDevice, iso, utcnow
+from .models import AccessLevel, Device, DeviceType, Person, UnidentifiedDevice, access_level_of, iso, utcnow
 from .opnsense import AccessController
 
 log = logging.getLogger(__name__)
@@ -73,6 +73,8 @@ def device_payload(d: Device, person: Person | None = None) -> dict:
         "label": d.label,
         "person_uid": d.person_uid,
         "person_name": person.display_name if person else None,
+        # Inherited from the owner; a device without one is standard.
+        "access_level": access_level_of(person.access_level).value if person else AccessLevel.standard.value,
         "online": d.online and not d.blocked and not (person and person.blocked),
         "blocked": d.blocked or bool(person and person.blocked),
         "revoked": d.revoked,
@@ -312,6 +314,35 @@ class DeviceService:
         set_step("Enforce person block in OPNsense")
         await self.access.block(*(d.mac for d in devices))
         return list(devices)
+
+    def set_access_level(self, session: Session, person: Person, level: AccessLevel, *, actor: str) -> AccessLevel | None:
+        """Grant or revoke elevated access. Applies to all of the person's devices at their next ForwardAuth
+        check; nothing is written to OPNsense. Returns the previous level, or None if it was already set."""
+        session.refresh(person)
+        previous = access_level_of(person.access_level)
+        if previous == level and person.access_level == level.value:
+            return None
+        person.access_level = level.value
+        session.add(person)
+        session.commit()
+        audit(
+            session,
+            "access_level_changed",
+            actor=actor,
+            target=person.contact_uid,
+            detail={"person": person.contact_uid, "name": person.display_name, "previous": previous.value, "new": level.value},
+        )
+        self.bus.publish(
+            session,
+            "person_access_changed",
+            {
+                "person_uid": person.contact_uid,
+                "name": person.display_name,
+                "access_level": level.value,
+                "previous_access_level": previous.value,
+            },
+        )
+        return previous
 
     async def unblock_person(self, session: Session, person: Person, *, actor: str) -> None:
         person.blocked = False

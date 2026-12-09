@@ -8,6 +8,7 @@ from .carddav import CardDAVClient
 from .config import Settings
 from .devices import DeviceService
 from .events import EventBus
+from .forwardauth import NeighborResolver
 from .opnsense import AccessController, OPNsenseClient
 from .ratelimit import LimitPolicy, LoginLimiter
 
@@ -22,6 +23,7 @@ class Services:
     approvals: ApprovalService
     devices: DeviceService
     limiter: LoginLimiter
+    neighbors: NeighborResolver
 
     async def aclose(self) -> None:
         await self.opn.aclose()
@@ -80,4 +82,5 @@ def build_services(st: Settings, *, opn_transport=None, carddav_transport=None) 
                 st.login_max_failures, st.login_window_seconds, st.login_backoff_base_seconds, st.login_backoff_max_seconds
             )
         ),
+        neighbors=NeighborResolver(opn, st.guest_interface_list, st.forward_auth_neighbor_cache_seconds),
     )

@@ -16,7 +16,7 @@ from .config import Settings, get_settings
 from .db import init_engine
 from .diagnostics import diagnostic_context, failure_response, set_step
 from .opnsense import OPNsenseError
-from .routes import admin, api, guest
+from .routes import admin, api, forwardauth, guest
 from .services import Services, build_services
 from .templating import set_site_name
 from .workers import WorkerRunner
@@ -72,6 +72,7 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
             "/waiting": "Wait for approval",
             "/waiting/status": "Check approval status",
             "/captive-portal": "Captive portal status",
+            "/auth/verify": "ForwardAuth check",
         }.get(request.url.path, f"{request.method} {request.url.path}")
         with diagnostic_context(operation, request=request, settings=st):
             try:
@@ -114,6 +115,7 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
     app.include_router(admin.router)
     app.include_router(api.router)
     app.include_router(guest.router)
+    app.include_router(forwardauth.router)
 
     @app.get("/healthz", include_in_schema=False)
     async def healthz():

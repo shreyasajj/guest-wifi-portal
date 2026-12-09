@@ -13,7 +13,7 @@ retries once with the pre-25.7 camelCase name (see _request).
     POST /api/captiveportal/session/disconnect/{zoneid}    body: sessionId
   Diagnostics
     GET  /api/diagnostics/interface/get_arp                 ARP table
-    GET  /api/diagnostics/interface/get_ndp                 IPv6 neighbors for blocked devices
+    GET  /api/diagnostics/interface/get_ndp                 IPv6 neighbors (blocked devices, ForwardAuth)
     POST /api/diagnostics/firewall/kill_states              filter: exact device IP (blocking only)
   DHCP leases (one of)
     GET  /api/kea/leases4/search                           Kea DHCPv4
@@ -312,6 +312,23 @@ class OPNsenseClient:
                     manufacturer=r.get("manufacturer") or "",
                 )
             )
+        return out
+
+    async def get_ndp(self, interfaces: list[str] | None = None) -> list[ArpEntry]:
+        """IPv6 neighbors. OPNsense returns a plain list of {ip, mac, intf, intf_description, manufacturer}
+        (configd `interface list ndp json`); incomplete entries are already left out."""
+        data = await self._get("diagnostics/interface/get_ndp")
+        if not isinstance(data, list):
+            raise OPNsenseError("Invalid IPv6 neighbor response")
+        out = []
+        for r in data:
+            mac = normalize_mac(r.get("mac")) if isinstance(r, dict) else None
+            if not mac or not r.get("ip"):
+                continue
+            intf = str(r.get("intf", ""))
+            if interfaces and intf.lower() not in interfaces and str(r.get("intf_description", "")).lower() not in interfaces:
+                continue
+            out.append(ArpEntry(mac=mac, ip=str(r["ip"]), intf=intf, expired=False, manufacturer=r.get("manufacturer") or ""))
         return out
 
     async def mac_for_ip(self, ip: str, interfaces: list[str] | None = None) -> str | None:

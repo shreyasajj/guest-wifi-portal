@@ -1,0 +1,86 @@
+"""`/auth/verify`: the Traefik ForwardAuth endpoint (standard and elevated guest access).
+
+The required level comes only from the query string of the address configured in the Traefik
+middleware (`?required_access=standard|elevated`). Traefik builds the auth request from that address
+as-is; the original request's path and query only reach us in X-Forwarded-Uri, which is ignored, as are
+cookies, the session and every other client header except a trusted X-Forwarded-For.
+"""
+
+from __future__ import annotations
+
+import html
+import logging
+
+from fastapi import APIRouter, Request
+from fastapi.responses import HTMLResponse, PlainTextResponse, Response
+
+from ..db import session_scope
+from ..forwardauth import InvalidRequiredAccess, decide, parse_required_access
+from ..security import _in_any, resolve_client_ip
+
+log = logging.getLogger(__name__)
+
+router = APIRouter()
+
+NO_PERMISSION = (
+    "Your device is registered, but you do not have permission to access this service. "
+    "Contact the network administrator if you need additional access."
+)
+NOT_REGISTERED = "This service is only available to registered devices on the guest Wi-Fi."
+UNAVAILABLE = "Access could not be checked right now. Try again in a moment."
+METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
+HEADERS = {"Cache-Control": "no-store"}
+
+
+def _deny(status: int, message: str, link: str = "") -> Response:
+    extra = f'<p><a href="{html.escape(link)}">{html.escape(link)}</a></p>' if link else ""
+    body = (
+        '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width">'
+        f"<title>Access denied</title><body><p>{html.escape(message)}</p>{extra}</body></html>"
+    )
+    return HTMLResponse(body, status_code=status, headers=HEADERS)
+
+
+@router.api_route("/auth/verify", methods=METHODS, include_in_schema=False)
+async def verify(request: Request) -> Response:
+    svc = request.app.state.services
+    st = svc.settings
+    peer = request.client.host if request.client else ""
+    # Only the reverse proxy may ask, and it must say who the client is. Asked directly (or without
+    # X-Forwarded-For), the "client" would be the proxy itself, which may sit in a trusted network.
+    xff = request.headers.get("x-forwarded-for")
+    if not _in_any(peer, st.trusted_proxy_networks) or not xff:
+        log.warning("forward auth: refused a check that did not come through a trusted proxy")
+        return _deny(403, NOT_REGISTERED)
+    try:
+        required = parse_required_access(request.url.query)
+    except InvalidRequiredAccess as exc:
+        log.error("forward auth: misconfigured middleware address (%s); denying", exc)
+        return _deny(400, "Access check misconfigured. Contact the network administrator.")
+
+    ip = resolve_client_ip(peer, xff, st.trusted_proxy_networks)
+    if _in_any(ip, st.trusted_proxy_networks):
+        # Every hop is a proxy: no client to identify. A proxy is never trusted on its own behalf.
+        return _deny(403, NOT_REGISTERED)
+    if _in_any(ip, st.forward_auth_trusted):
+        return PlainTextResponse("ok", headers={**HEADERS, "X-Guest-Access": "trusted-network"})
+
+    try:
+        mac = await svc.neighbors.mac_for(ip)
+    except Exception as exc:  # noqa: BLE001 - any lookup failure denies
+        log.warning("forward auth: neighbor lookup failed, denying: %s", type(exc).__name__)
+        return _deny(503, UNAVAILABLE)
+    try:
+        with session_scope() as session:
+            decision = decide(session, mac, required)
+    except Exception as exc:  # noqa: BLE001 - a database failure denies
+        log.warning("forward auth: database check failed, denying: %s", type(exc).__name__)
+        return _deny(503, UNAVAILABLE)
+
+    if decision.allowed:
+        return PlainTextResponse("ok", headers={**HEADERS, "X-Guest-Access": decision.level.value})
+    log.debug("forward auth: denied %s access (%s)", required.value, decision.reason)
+    if decision.registered:
+        # Signing in again would not help, so no link to the portal.
+        return _deny(403, NO_PERMISSION)
+    return _deny(403, NOT_REGISTERED, st.public_guest_url.rstrip("/") + "/" if st.public_guest_url else "")
