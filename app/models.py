@@ -140,7 +140,20 @@ class AuditLog(SQLModel, table=True):
 class UnidentifiedDevice(SQLModel, table=True):
     mac: str = Field(primary_key=True)
     ip: str | None = None
-    sources: str = ""  # "zone", "alias", "session" (comma list)
+    sources: str = ""  # "zone", "alias", "session", "blocked" (comma list)
     session_id: str | None = None
     first_seen: datetime = Field(default_factory=utcnow)
     last_seen: datetime = Field(default_factory=utcnow)
+
+
+class AliasSnapshot(SQLModel, table=True):
+    """The content of a portal-managed alias as of the last successful sync. Comparing the live alias
+    with it tells hand edits in OPNsense apart from changes the portal made itself."""
+
+    name: str = Field(primary_key=True)
+    macs_json: str = "[]"
+    updated_at: datetime = Field(default_factory=utcnow)
+
+    @property
+    def macs(self) -> set[str]:
+        return set(json.loads(self.macs_json or "[]"))
