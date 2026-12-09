@@ -17,10 +17,11 @@
     </div>
     {% endfor %}
   </fieldset>
-  <p class="muted">Your phone is how we know you've arrived, so we can make you feel at home. Choose <b>Phone</b> if this is the one you carry with you. Laptops, tablets and everything else go under <b>Other</b> and get the same Wi‑Fi.</p>
+  <p class="muted">We've guessed what this device is. Change it if it's wrong. Your phone is how we know you've arrived, so we can make you feel at home. Choose <b>Phone</b> if this is the one you carry with you. Laptops, tablets and everything else go under <b>Other</b> and get the same Wi‑Fi.</p>
   <p class="note">Only your most recent phone is used for this. Older phones stay connected.</p>
-  <div class="field"><div><label for="nickname">Nickname (optional)</label>
-    <input id="nickname" name="nickname" maxlength="60" value="{{ nickname or '' }}" placeholder="{{ first_name }}'s phone"></div></div>
+  <div class="field"><div><label for="nickname">Device name</label>
+    <input id="nickname" name="nickname" maxlength="60" value="{{ nickname or '' }}" placeholder="{{ first_name }} phone"
+      {%- if labels %} data-auto-name data-first="{{ first_name }}" data-label-phone="{{ labels.phone }}" data-label-other="{{ labels.other }}"{% endif %}></div></div>
   <button class="btn" type="submit">Finish</button>
   <div class="dots" aria-hidden="true"><i></i><i class="on"></i><i></i></div>
 </form>

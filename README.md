@@ -91,7 +91,7 @@ The Home Assistant integration lives in its own repo, [ha-guest-wifi-portal](htt
    | none | rejected |
 
    Guests only ever see a generic message, never which case applied.
-4. They pick **Phone** or **Other**. Each person has **one** tracked phone, and it drives their home/away status. Registering a new phone makes it the tracked one automatically; the old phone becomes **Other** and keeps its access.
+4. The page guesses the device from the browser and preselects it: phones get **Phone**; iPads, other tablets and computers get **Other**. It also prefills the device name as first name and device, such as "Maya iPhone" or "Maya iPad". The guest can change either before continuing. Each person has **one** tracked phone, and it drives their home/away status. Registering a new phone makes it the tracked one automatically; the old phone becomes **Other** and keeps its access.
 5. The MAC goes into the captive portal zone's allowed MACs and/or the `GUEST_AUTH_MACS` alias. Your firewall rules give that alias the extra access you choose.
 6. Background workers track presence, reconcile OPNsense with the database, expire approvals, and push events to Home Assistant.
 
