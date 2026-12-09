@@ -1,17 +1,17 @@
 """Database models. All timestamps are timezone-aware UTC."""
+
 from __future__ import annotations
 
 import json
 import uuid
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from enum import Enum
-from typing import Optional
 
 from sqlmodel import Field, SQLModel
 
 
 def utcnow() -> datetime:
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 def iso(value: datetime | None) -> str | None:
@@ -19,8 +19,8 @@ def iso(value: datetime | None) -> str | None:
     if value is None:
         return None
     if value.tzinfo is None:
-        value = value.replace(tzinfo=timezone.utc)
-    return value.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        value = value.replace(tzinfo=UTC)
+    return value.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 class DeviceType(str, Enum):
@@ -46,11 +46,11 @@ class Person(SQLModel, table=True):
     contact_uid: str = Field(primary_key=True)
     display_name: str = ""
     phones_json: str = "[]"
-    email: Optional[str] = None
+    email: str | None = None
     blocked: bool = False
-    blocked_at: Optional[datetime] = None
+    blocked_at: datetime | None = None
     home: bool = False
-    home_changed_at: Optional[datetime] = None
+    home_changed_at: datetime | None = None
     created_at: datetime = Field(default_factory=utcnow)
 
     @property
@@ -59,21 +59,21 @@ class Person(SQLModel, table=True):
 
 
 class Device(SQLModel, table=True):
-    id: Optional[int] = Field(default=None, primary_key=True)
+    id: int | None = Field(default=None, primary_key=True)
     mac: str = Field(index=True, unique=True)
-    person_uid: Optional[str] = Field(default=None, index=True, foreign_key="person.contact_uid")
+    person_uid: str | None = Field(default=None, index=True, foreign_key="person.contact_uid")
     type: str = DeviceType.other.value
-    nickname: Optional[str] = None
-    hostname: Optional[str] = None
-    user_agent: Optional[str] = None
+    nickname: str | None = None
+    hostname: str | None = None
+    user_agent: str | None = None
     first_seen: datetime = Field(default_factory=utcnow)
-    last_seen: Optional[datetime] = None
-    current_ip: Optional[str] = None
+    last_seen: datetime | None = None
+    current_ip: str | None = None
     online: bool = False
     blocked: bool = False
     revoked: bool = False
-    revoked_at: Optional[datetime] = None
-    revoke_reason: Optional[str] = None
+    revoked_at: datetime | None = None
+    revoke_reason: str | None = None
 
     @property
     def label(self) -> str:
@@ -89,15 +89,15 @@ class ApprovalRequest(SQLModel, table=True):
     entered_birthday: str = ""  # YYYY-MM-DD
     client_ip: str = ""
     mac: str = Field(index=True)
-    user_agent: Optional[str] = None
+    user_agent: str | None = None
     created_at: datetime = Field(default_factory=utcnow)
     expires_at: datetime
     status: str = Field(default=ApprovalStatus.pending.value, index=True)
-    decided_by: Optional[str] = None
-    decided_at: Optional[datetime] = None
-    chosen_contact_uid: Optional[str] = None
-    note: Optional[str] = None
-    error: Optional[str] = None
+    decided_by: str | None = None
+    decided_at: datetime | None = None
+    chosen_contact_uid: str | None = None
+    note: str | None = None
+    error: str | None = None
 
     @property
     def contact_uids(self) -> list[str]:
@@ -105,16 +105,16 @@ class ApprovalRequest(SQLModel, table=True):
 
 
 class LoginAttempt(SQLModel, table=True):
-    id: Optional[int] = Field(default=None, primary_key=True)
+    id: int | None = Field(default=None, primary_key=True)
     at: datetime = Field(default_factory=utcnow, index=True)
-    ip: Optional[str] = Field(default=None, index=True)
-    mac: Optional[str] = Field(default=None, index=True)
+    ip: str | None = Field(default=None, index=True)
+    mac: str | None = Field(default=None, index=True)
     success: bool = False
     reason: str = ""
 
 
 class Event(SQLModel, table=True):
-    id: Optional[int] = Field(default=None, primary_key=True)
+    id: int | None = Field(default=None, primary_key=True)
     at: datetime = Field(default_factory=utcnow, index=True)
     type: str
     payload_json: str = "{}"
@@ -124,11 +124,11 @@ class Event(SQLModel, table=True):
 
 
 class AuditLog(SQLModel, table=True):
-    id: Optional[int] = Field(default=None, primary_key=True)
+    id: int | None = Field(default=None, primary_key=True)
     at: datetime = Field(default_factory=utcnow, index=True)
     actor: str = "system"
     action: str
-    target: Optional[str] = None
+    target: str | None = None
     detail_json: str = "{}"
     needs_review: bool = False
 
@@ -139,8 +139,8 @@ class AuditLog(SQLModel, table=True):
 
 class UnidentifiedDevice(SQLModel, table=True):
     mac: str = Field(primary_key=True)
-    ip: Optional[str] = None
+    ip: str | None = None
     sources: str = ""  # "zone", "alias", "session" (comma list)
-    session_id: Optional[str] = None
+    session_id: str | None = None
     first_seen: datetime = Field(default_factory=utcnow)
     last_seen: datetime = Field(default_factory=utcnow)

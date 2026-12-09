@@ -1,4 +1,5 @@
 """A block revokes access and presence while retaining the local deny decision."""
+
 import sqlite3
 
 import pytest
@@ -24,14 +25,16 @@ SAM = Contact("u2", "Sam Rivera", ["+14155550199"], [])
 @pytest.fixture
 def blocking(services, opn):
     services.settings.opnsense_blocked_alias_name = "GUEST_BLOCKED_MACS"
-    services.access.blocked_client = OPNsenseClient("https://opn.test", "k", "s", alias_name="GUEST_BLOCKED_MACS",
-                                                  transport=opn.transport())
+    services.access.blocked_client = OPNsenseClient(
+        "https://opn.test", "k", "s", alias_name="GUEST_BLOCKED_MACS", transport=opn.transport()
+    )
     return services
 
 
 async def register(services, session, mac=A, kind=DeviceType.phone, contact=MAYA):
-    result = await services.devices.register(session, contact=contact, mac=mac, ip="10.0.20.50", device_type=kind,
-                                             nickname=None, user_agent=None)
+    result = await services.devices.register(
+        session, contact=contact, mac=mac, ip="10.0.20.50", device_type=kind, nickname=None, user_agent=None
+    )
     return result.device
 
 
@@ -144,8 +147,7 @@ async def test_block_clears_only_target_ipv4_and_ipv6_states(blocking, session, 
     device = await register(blocking, session)
     opn.add_arp("10.0.20.50", A)
     opn.add_arp("10.0.20.51", B)
-    opn.ndp = [{"mac": A, "ip": "2001:db8::50", "intf": "vlan0.20"},
-               {"mac": B, "ip": "2001:db8::51", "intf": "vlan0.20"}]
+    opn.ndp = [{"mac": A, "ip": "2001:db8::50", "intf": "vlan0.20"}, {"mac": B, "ip": "2001:db8::51", "intf": "vlan0.20"}]
     await blocking.devices.block_device(session, device, actor="admin")
     assert set(opn.killed_states) == {"10.0.20.50", "2001:db8::50"}
 

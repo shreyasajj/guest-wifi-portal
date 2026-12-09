@@ -4,6 +4,7 @@ Used by scripts/screenshots.py; also handy for clicking around the UI locally:
     python scripts/demo_server.py /tmp/demo.db 8765   ->  http://127.0.0.1:8765/  and  /admin (admin / demo)
 Nothing talks to a real OPNsense or Nextcloud. All names, numbers and addresses are invented.
 """
+
 import asyncio
 import os
 import sys
@@ -14,34 +15,47 @@ PORTAL = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PORTAL))
 os.chdir(PORTAL)
 
-import uvicorn  # noqa: E402
-from argon2 import PasswordHasher  # noqa: E402
-from sqlmodel import select  # noqa: E402
+import uvicorn
+from argon2 import PasswordHasher
+from sqlmodel import select
 
-from app.config import Settings  # noqa: E402
-from app.db import init_engine, session_scope  # noqa: E402
-from app.events import audit  # noqa: E402
-from app.main import create_app  # noqa: E402
-from app.matching import Contact  # noqa: E402
-from app.models import Device, DeviceType, Person, utcnow  # noqa: E402
-from app.services import build_services  # noqa: E402
-from app.workers import WorkerRunner, run_reconcile  # noqa: E402
-from tests.fakes import BOOK, FakeCardDAV, FakeOPNsense  # noqa: E402
+from app.config import Settings
+from app.db import init_engine, session_scope
+from app.events import audit
+from app.main import create_app
+from app.matching import Contact
+from app.models import Device, DeviceType, Person, utcnow
+from app.services import build_services
+from app.workers import WorkerRunner, run_reconcile
+from tests.fakes import BOOK, FakeCardDAV, FakeOPNsense
 
 DB = sys.argv[1]
 PORT = int(sys.argv[2]) if len(sys.argv) > 2 else 8765
 GUEST_MAC = "f2:6c:1a:9e:44:07"  # the browser's "device"
 
 st = Settings(
-    _env_file=None, site_name="HomeNet", secret_key="demo", database_url=f"sqlite:///{DB}",
-    session_cookie_secure=False, workers_enabled=False,
-    opnsense_url="https://opn.demo", opnsense_key="k", opnsense_secret="s", access_mode="both",
+    _env_file=None,
+    site_name="HomeNet",
+    secret_key="demo",
+    database_url=f"sqlite:///{DB}",
+    session_cookie_secure=False,
+    workers_enabled=False,
+    opnsense_url="https://opn.demo",
+    opnsense_key="k",
+    opnsense_secret="s",
+    access_mode="both",
     opnsense_blocked_alias_name="GUEST_BLOCKED_MACS",
-    guest_interfaces="vlan0.20", dhcp_backend="none",
-    carddav_url=f"https://cloud.demo{BOOK}", carddav_user="me", carddav_password="pw",
-    contact_min_refresh_seconds=0, phone_default_region="US",
-    admin_allowed_networks="127.0.0.0/8", api_tokens="demo",
-    admin_password_hash=PasswordHasher().hash("demo"), admin_username="admin",
+    guest_interfaces="vlan0.20",
+    dhcp_backend="none",
+    carddav_url=f"https://cloud.demo{BOOK}",
+    carddav_user="me",
+    carddav_password="pw",
+    contact_min_refresh_seconds=0,
+    phone_default_region="US",
+    admin_allowed_networks="127.0.0.0/8",
+    api_tokens="demo",
+    admin_password_hash=PasswordHasher().hash("demo"),
+    admin_username="admin",
 )
 
 opn, dav = FakeOPNsense(), FakeCardDAV()
@@ -75,8 +89,15 @@ async def seed(svc):
     ]
     with session_scope() as s:
         for uid, mac, ip, dtype, nick, online in devices:
-            await svc.devices.register(s, contact=contact(uid), mac=mac, ip=ip, device_type=dtype, nickname=nick,
-                                       user_agent="Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X)")
+            await svc.devices.register(
+                s,
+                contact=contact(uid),
+                mac=mac,
+                ip=ip,
+                device_type=dtype,
+                nickname=nick,
+                user_agent="Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X)",
+            )
             if online:
                 opn.add_arp(ip, mac)
         await svc.devices.revoke_person(s, s.get(Person, "priya"), actor="admin")
@@ -95,18 +116,38 @@ async def seed(svc):
 
     # Something allowed in OPNsense that the portal doesn't know about.
     opn.allowed.append("9a:0c:5f:e3:28:6d")
-    opn.sessions.append({"sessionId": "SrQ1bz", "macAddress": "d4:3b:04:7e:19:a2", "ipAddress": "10.0.20.88",
-                         "userName": "", "startTime": 1762800000})
+    opn.sessions.append(
+        {
+            "sessionId": "SrQ1bz",
+            "macAddress": "d4:3b:04:7e:19:a2",
+            "ipAddress": "10.0.20.88",
+            "userName": "",
+            "startTime": 1762800000,
+        }
+    )
     await run_reconcile(svc)
 
     # Pending approvals: one person in two contacts (picker), one in a single contact.
     with session_scope() as s:
-        svc.approvals.request(s, contacts=[contact("sam"), contact("sam-work")], entered_birthday=date(1990, 2, 3),
-                              ip="10.0.20.91", mac="7e:21:b0:5c:11:3f",
-                              user_agent="Mozilla/5.0 (Linux; Android 16; Pixel 9)")
-        for detail in ({"reason": "reject_birthday", "phone": "+14•••••0121"}, {"reason": "reject_no_phone", "phone": "+12•••••4410"}):
-            audit(s, "login_attempt", actor="guest", target="aa:41:9d:02:6e:c8",
-                  detail={"ip": "10.0.20.95", "mac": "aa:41:9d:02:6e:c8", **detail})
+        svc.approvals.request(
+            s,
+            contacts=[contact("sam"), contact("sam-work")],
+            entered_birthday=date(1990, 2, 3),
+            ip="10.0.20.91",
+            mac="7e:21:b0:5c:11:3f",
+            user_agent="Mozilla/5.0 (Linux; Android 16; Pixel 9)",
+        )
+        for detail in (
+            {"reason": "reject_birthday", "phone": "+14•••••0121"},
+            {"reason": "reject_no_phone", "phone": "+12•••••4410"},
+        ):
+            audit(
+                s,
+                "login_attempt",
+                actor="guest",
+                target="aa:41:9d:02:6e:c8",
+                detail={"ip": "10.0.20.95", "mac": "aa:41:9d:02:6e:c8", **detail},
+            )
         s.commit()
 
     opn.add_arp("127.0.0.1", GUEST_MAC)
@@ -117,8 +158,7 @@ async def main():
     svc = build_services(st, opn_transport=opn.transport(), carddav_transport=dav.transport())
     await seed(svc)
     app = create_app(st, svc)
-    await uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=PORT, log_level="warning",
-                                        proxy_headers=False)).serve()
+    await uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=PORT, log_level="warning", proxy_headers=False)).serve()
 
 
 asyncio.run(main())

@@ -11,8 +11,9 @@ def c(uid, phones=(P,), bday=None, name=None):
     return Contact(uid=uid, display_name=name or uid, phones=list(phones), birthday_raw=bday)
 
 
-@pytest.mark.parametrize("raw", ["(415) 555-0142", "415.555.0142", "+1 415 555 0142", "011 1 415 555 0142",
-                                 "tel:+1-415-555-0142", " 4155550142 "])
+@pytest.mark.parametrize(
+    "raw", ["(415) 555-0142", "415.555.0142", "+1 415 555 0142", "011 1 415 555 0142", "tel:+1-415-555-0142", " 4155550142 "]
+)
 def test_phone_normalization_us(raw):
     assert normalize_phone(raw, "US") == P
 
@@ -23,15 +24,18 @@ def test_phone_normalization_other_region():
     assert normalize_phone("", "US") is None
 
 
-@pytest.mark.parametrize("raw,expected", [
-    ("1991-04-12", Birthday(1991, 4, 12)),
-    ("19910412", Birthday(1991, 4, 12)),
-    ("1991-04-12T00:00:00Z", Birthday(1991, 4, 12)),
-    ("--0412", Birthday(None, 4, 12)),
-    ("--04-12", Birthday(None, 4, 12)),
-    ("1604-04-12", Birthday(None, 4, 12)),  # Apple's year-less marker
-    ("--0229", Birthday(None, 2, 29)),
-])
+@pytest.mark.parametrize(
+    "raw,expected",
+    [
+        ("1991-04-12", Birthday(1991, 4, 12)),
+        ("19910412", Birthday(1991, 4, 12)),
+        ("1991-04-12T00:00:00Z", Birthday(1991, 4, 12)),
+        ("--0412", Birthday(None, 4, 12)),
+        ("--04-12", Birthday(None, 4, 12)),
+        ("1604-04-12", Birthday(None, 4, 12)),  # Apple's year-less marker
+        ("--0229", Birthday(None, 2, 29)),
+    ],
+)
 def test_parse_birthday(raw, expected):
     assert parse_birthday(raw) == expected
 

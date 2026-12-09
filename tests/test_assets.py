@@ -1,4 +1,5 @@
 """Assets must stay on the browser's origin when a proxy terminates TLS."""
+
 from html.parser import HTMLParser
 from urllib.parse import urljoin, urlsplit
 
@@ -28,18 +29,26 @@ class AssetParser(HTMLParser):
 def test_assets_follow_browser_origin_behind_proxy(app, settings, browser_scheme):
     settings.admin_password_hash = PasswordHasher().hash("test-password")
     # Like Traefik: the backend receives HTTP even when the browser uses HTTPS.
-    with TestClient(app, base_url="http://portal-internal:8080", client=(PROXY_IP, 50000), headers={
-        "Host": "login.example.com",
-        "X-Forwarded-For": ADMIN_IP,
-        "X-Forwarded-Proto": browser_scheme,
-    }) as client:
+    with TestClient(
+        app,
+        base_url="http://portal-internal:8080",
+        client=(PROXY_IP, 50000),
+        headers={
+            "Host": "login.example.com",
+            "X-Forwarded-For": ADMIN_IP,
+            "X-Forwarded-Proto": browser_scheme,
+        },
+    ) as client:
         guest = client.get("/")
         admin_login = client.get("/admin/login")
-        admin = client.post("/admin/login", data={
-            "username": settings.admin_username,
-            "password": "test-password",
-            "csrf_token": csrf(admin_login.text),
-        })
+        admin = client.post(
+            "/admin/login",
+            data={
+                "username": settings.admin_username,
+                "password": "test-password",
+                "csrf_token": csrf(admin_login.text),
+            },
+        )
         assert admin.url.path == "/admin"
 
         for response in (guest, admin_login, admin):

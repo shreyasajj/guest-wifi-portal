@@ -1,4 +1,5 @@
 """End-to-end HTTP flows through FastAPI with fake OPNsense and CardDAV."""
+
 import ipaddress
 
 from fastapi.testclient import TestClient
@@ -223,6 +224,7 @@ def test_api_hides_opnsense_error_details(guest, ha, dav, opn, monkeypatch):
 
     async def boom(*a, **kw):
         raise OPNsenseError("GET captiveportal/settings/get_zone/123: HTTP 500 secret internals")
+
     monkeypatch.setattr(ha.app.state.services.access, "remove", boom)
     r = ha.post(f"/api/devices/{GUEST_MAC}/revoke")
     assert r.status_code == 502

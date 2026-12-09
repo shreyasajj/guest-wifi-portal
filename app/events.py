@@ -1,4 +1,5 @@
 """Event log + in-process fan-out to SSE subscribers (admin UI and Home Assistant)."""
+
 from __future__ import annotations
 
 import asyncio
@@ -13,9 +14,19 @@ from .models import AuditLog, Event
 log = logging.getLogger(__name__)
 
 EVENT_TYPES = {
-    "person_home", "person_away", "device_online", "device_offline", "new_device",
-    "device_revoked", "person_revoked", "person_unblocked", "person_removed", "unidentified_device",
-    "approval_requested", "approval_resolved", "device_updated",
+    "person_home",
+    "person_away",
+    "device_online",
+    "device_offline",
+    "new_device",
+    "device_revoked",
+    "person_revoked",
+    "person_unblocked",
+    "person_removed",
+    "unidentified_device",
+    "approval_requested",
+    "approval_resolved",
+    "device_updated",
 }
 
 
@@ -46,10 +57,19 @@ class EventBus:
         return ev
 
 
-def audit(session: Session, action: str, *, actor: str = "system", target: str | None = None,
-          detail: dict | None = None, needs_review: bool = False, commit: bool = True) -> AuditLog:
-    entry = AuditLog(actor=actor, action=action, target=target,
-                     detail_json=json.dumps(detail or {}, default=str), needs_review=needs_review)
+def audit(
+    session: Session,
+    action: str,
+    *,
+    actor: str = "system",
+    target: str | None = None,
+    detail: dict | None = None,
+    needs_review: bool = False,
+    commit: bool = True,
+) -> AuditLog:
+    entry = AuditLog(
+        actor=actor, action=action, target=target, detail_json=json.dumps(detail or {}, default=str), needs_review=needs_review
+    )
     session.add(entry)
     if commit:
         session.commit()

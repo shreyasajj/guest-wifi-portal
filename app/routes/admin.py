@@ -1,8 +1,10 @@
 """Admin UI: login (password or OIDC), dashboard, people, devices, unidentified, audit."""
+
 from __future__ import annotations
 
 import hmac
 import html
+import logging
 
 from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerificationError
@@ -13,8 +15,8 @@ from sqlmodel import Session, col, func, select
 from ..approvals import AlreadyResolved, ContactChoiceRequired, NotFound
 from ..carddav import CardDAVError
 from ..db import get_session
-from ..diagnostics import ERROR_ACTION, record_failure, set_step
 from ..devices import DeviceBlocked, PersonBlocked, blocked_owner
+from ..diagnostics import ERROR_ACTION, record_failure, set_step
 from ..events import audit
 from ..macs import normalize_mac
 from ..matching import Contact
@@ -22,7 +24,9 @@ from ..models import ApprovalRequest, AuditLog, DecidedBy, Device, DeviceType, E
 from ..opnsense import OPNsenseError
 from ..security import client_ip, csrf_protect, current_admin, require_admin_network
 from ..templating import templates
-from ..views import approvals_view, people_view, sse_stream, status_view, unidentified_view
+from ..views import people_view, sse_stream, status_view, unidentified_view
+
+log = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/admin", dependencies=[Depends(require_admin_network)])
 _ph = PasswordHasher()
@@ -45,8 +49,9 @@ def _svc(request: Request):
 
 def _page(request: Request, name: str, admin: dict, active: str, **ctx):
     set_step("Render admin page")
-    return templates.TemplateResponse(request, name, {"admin": admin, "active": active,
-                                                       "blocking_notice": _svc(request).access.blocking_notice, **ctx})
+    return templates.TemplateResponse(
+        request, name, {"admin": admin, "active": active, "blocking_notice": _svc(request).access.blocking_notice, **ctx}
+    )
 
 
 def _flash(kind: str, message: str, status: int = 200) -> HTMLResponse:
@@ -78,14 +83,22 @@ async def _contacts_for_picker(request: Request) -> list[Contact]:
 @router.get("/login")
 async def login_page(request: Request):
     st = _svc(request).settings
-    return templates.TemplateResponse(request, "admin/login.html", {
-        "oidc": st.oidc_enabled, "oidc_label": st.oidc_label, "password": bool(st.admin_password_hash),
-        "error": request.query_params.get("error")})
+    return templates.TemplateResponse(
+        request,
+        "admin/login.html",
+        {
+            "oidc": st.oidc_enabled,
+            "oidc_label": st.oidc_label,
+            "password": bool(st.admin_password_hash),
+            "error": request.query_params.get("error"),
+        },
+    )
 
 
 @router.post("/login", dependencies=[Depends(csrf_protect)])
-async def login_submit(request: Request, username: str = Form(""), password: str = Form(""),
-                       session: Session = Depends(get_session)):
+async def login_submit(
+    request: Request, username: str = Form(""), password: str = Form(""), session: Session = Depends(get_session)
+):
     svc = _svc(request)
     st = svc.settings
     key = "admin:" + client_ip(request)
@@ -99,7 +112,12 @@ async def login_submit(request: Request, username: str = Form(""), password: str
         except (VerificationError, InvalidHashError):
             ok = False
     svc.limiter.record(session, key, None, ok, "admin_login" if ok else "admin_login_failed")
-    audit(session, "admin_login" if ok else "admin_login_failed", actor=username or "?", detail={"ip": client_ip(request), "via": "password"})
+    audit(
+        session,
+        "admin_login" if ok else "admin_login_failed",
+        actor=username or "?",
+        detail={"ip": client_ip(request), "via": "password"},
+    )
     if not ok:
         return RedirectResponse("/admin/login?error=Wrong+username+or+password", status_code=303)
     request.session.clear()
@@ -113,8 +131,11 @@ async def oidc_login(request: Request):
     if not oauth:
         raise HTTPException(404)
     st = _svc(request).settings
-    redirect_uri = (st.public_admin_url.rstrip("/") + "/admin/oidc/callback") if st.public_admin_url \
+    redirect_uri = (
+        (st.public_admin_url.rstrip("/") + "/admin/oidc/callback")
+        if st.public_admin_url
         else str(request.url_for("oidc_callback"))
+    )
     return await oauth.oidc.authorize_redirect(request, redirect_uri)
 
 
@@ -131,7 +152,7 @@ async def oidc_callback(request: Request, session: Session = Depends(get_session
         try:
             claims.update(await oauth.oidc.userinfo(token=token))
         except Exception:  # noqa: BLE001 - userinfo is optional when the ID token has the claims
-            pass
+            log.debug("OIDC userinfo unavailable; using ID token claims")
     except Exception as exc:  # noqa: BLE001
         reference = record_failure(exc, request=request)
         return RedirectResponse(f"/admin/login?error=Sign-in+failed.+Error+reference:+{reference}", status_code=303)
@@ -159,8 +180,9 @@ async def logout(request: Request):
 @router.get("")
 async def dashboard(request: Request, admin: dict = Depends(require_admin), session: Session = Depends(get_session)):
     set_step("Read recent error diagnostics")
-    errors = session.exec(select(AuditLog).where(AuditLog.action == ERROR_ACTION)
-                          .order_by(col(AuditLog.id).desc()).limit(5)).all()
+    errors = session.exec(
+        select(AuditLog).where(AuditLog.action == ERROR_ACTION).order_by(col(AuditLog.id).desc()).limit(5)
+    ).all()
     return _page(request, "admin/dashboard.html", admin, "dashboard", errors=errors)
 
 
@@ -180,43 +202,75 @@ async def unidentified(request: Request, admin: dict = Depends(require_admin)):
 
 
 @router.get("/audit")
-async def audit_page(request: Request, page: int = 1, review: int = 0, admin: dict = Depends(require_admin),
-                     session: Session = Depends(get_session)):
+async def audit_page(
+    request: Request,
+    page: int = 1,
+    review: int = 0,
+    admin: dict = Depends(require_admin),
+    session: Session = Depends(get_session),
+):
     per = 50
     q = select(AuditLog)
     if review:
-        q = q.where(AuditLog.needs_review == True)  # noqa: E712
+        q = q.where(AuditLog.needs_review == True)
     total = session.exec(select(func.count()).select_from(q.subquery())).one()
     rows = session.exec(q.order_by(col(AuditLog.at).desc()).offset((page - 1) * per).limit(per)).all()
-    return _page(request, "admin/audit.html", admin, "audit", rows=rows, page=page, pages=max(1, -(-total // per)),
-                 review=review, total=total)
+    return _page(
+        request,
+        "admin/audit.html",
+        admin,
+        "audit",
+        rows=rows,
+        page=page,
+        pages=max(1, -(-total // per)),
+        review=review,
+        total=total,
+    )
 
 
 @router.get("/errors")
-async def errors_page(request: Request, page: int = Query(1, ge=1), ref: str = "",
-                      admin: dict = Depends(require_admin), session: Session = Depends(get_session)):
+async def errors_page(
+    request: Request,
+    page: int = Query(1, ge=1),
+    ref: str = "",
+    admin: dict = Depends(require_admin),
+    session: Session = Depends(get_session),
+):
     set_step("Read error diagnostics")
     query = select(AuditLog).where(AuditLog.action == ERROR_ACTION)
     if ref:
         query = query.where(AuditLog.target == ref.strip().upper())
     total = session.exec(select(func.count()).select_from(query.subquery())).one()
     errors = session.exec(query.order_by(col(AuditLog.id).desc()).offset((page - 1) * 50).limit(50)).all()
-    return _page(request, "admin/errors.html", admin, "errors", errors=errors, total=total,
-                 page=page, pages=max(1, -(-total // 50)), ref=ref)
+    return _page(
+        request,
+        "admin/errors.html",
+        admin,
+        "errors",
+        errors=errors,
+        total=total,
+        page=page,
+        pages=max(1, -(-total // 50)),
+        ref=ref,
+    )
 
 
 # -------------------------------------------------------------- partials
 @router.get("/partials/{name}")
-async def partial(name: str, request: Request, admin: dict = Depends(require_admin),
-                  session: Session = Depends(get_session)):
+async def partial(name: str, request: Request, admin: dict = Depends(require_admin), session: Session = Depends(get_session)):
     ctx: dict = {"admin": admin}
     if name == "pending":
-        reqs = session.exec(select(ApprovalRequest).where(ApprovalRequest.status == "pending")
-                            .order_by(col(ApprovalRequest.created_at))).all()
+        reqs = session.exec(
+            select(ApprovalRequest).where(ApprovalRequest.status == "pending").order_by(col(ApprovalRequest.created_at))
+        ).all()
         ctx["requests"] = reqs
         ctx["names"] = await _contact_names(request, {u for r in reqs for u in r.contact_uids})
-        recent = session.exec(select(ApprovalRequest).where(ApprovalRequest.status != "pending")
-                              .order_by(col(ApprovalRequest.decided_at).desc()).limit(5)).all()
+        recent = session.exec(
+            select(ApprovalRequest)
+            .where(ApprovalRequest.status != "pending")
+            .order_by(col(ApprovalRequest.decided_at).desc())
+            .limit(5)
+        ).all()
         ctx["recent"] = recent
     elif name == "badge":
         ctx["count"] = status_view(session)["pending_approvals"]
@@ -225,8 +279,9 @@ async def partial(name: str, request: Request, admin: dict = Depends(require_adm
     elif name == "people":
         ctx["people"] = people_view(session)
     elif name == "devices":
-        ctx["devices"] = session.exec(select(Device).order_by(col(Device.revoked), col(Device.online).desc(),
-                                                              col(Device.last_seen).desc())).all()
+        ctx["devices"] = session.exec(
+            select(Device).order_by(col(Device.revoked), col(Device.online).desc(), col(Device.last_seen).desc())
+        ).all()
         ctx["people"] = {p.contact_uid: p for p in session.exec(select(Person)).all()}
     elif name == "unidentified":
         ctx["rows"] = unidentified_view(session)
@@ -234,8 +289,9 @@ async def partial(name: str, request: Request, admin: dict = Depends(require_adm
     elif name == "feed":
         ctx["events"] = [e.as_dict() for e in session.exec(select(Event).order_by(col(Event.id).desc()).limit(25)).all()]
     elif name == "errors":
-        ctx["errors"] = session.exec(select(AuditLog).where(AuditLog.action == ERROR_ACTION)
-                                     .order_by(col(AuditLog.id).desc()).limit(5)).all()
+        ctx["errors"] = session.exec(
+            select(AuditLog).where(AuditLog.action == ERROR_ACTION).order_by(col(AuditLog.id).desc()).limit(5)
+        ).all()
     else:
         raise HTTPException(404)
     return templates.TemplateResponse(request, f"admin/_{name}.html", ctx)
@@ -255,11 +311,18 @@ async def _contact_names(request: Request, uids: set[str]) -> dict[str, Contact]
 
 # --------------------------------------------------------------- actions
 @router.post("/approvals/{req_id}/resolve", dependencies=[Depends(csrf_protect)])
-async def resolve(req_id: str, request: Request, decision: str = Form(...), contact_uid: str = Form(""),
-                  admin: dict = Depends(require_admin), session: Session = Depends(get_session)):
+async def resolve(
+    req_id: str,
+    request: Request,
+    decision: str = Form(...),
+    contact_uid: str = Form(""),
+    admin: dict = Depends(require_admin),
+    session: Session = Depends(get_session),
+):
     try:
-        res = await _svc(request).approvals.resolve(session, req_id, decision, by=DecidedBy.admin_ui,
-                                                     contact_uid=contact_uid or None, actor=admin["name"])
+        res = await _svc(request).approvals.resolve(
+            session, req_id, decision, by=DecidedBy.admin_ui, contact_uid=contact_uid or None, actor=admin["name"]
+        )
     except ContactChoiceRequired:
         return _flash("warn", "Several contacts matched. Pick which one gets the birthday.", 200)
     except AlreadyResolved:
@@ -272,14 +335,16 @@ async def resolve(req_id: str, request: Request, decision: str = Form(...), cont
         return _flash("bad", "That decision or contact isn't valid for this request.")
     if res.error:
         return _flash("warn", res.error)
-    word = {"approved": "Approved and birthday saved", "approved_no_save": "Approved (birthday not saved)",
-            "denied": "Denied"}[res.request.status]
+    word = {"approved": "Approved and birthday saved", "approved_no_save": "Approved (birthday not saved)", "denied": "Denied"}[
+        res.request.status
+    ]
     return _flash("ok", f"{word}: {res.request.contact_name}.")
 
 
 @router.post("/devices/{device_id}/revoke", dependencies=[Depends(csrf_protect)])
-async def revoke_device(device_id: int, request: Request, admin: dict = Depends(require_admin),
-                        session: Session = Depends(get_session)):
+async def revoke_device(
+    device_id: int, request: Request, admin: dict = Depends(require_admin), session: Session = Depends(get_session)
+):
     d = session.get(Device, device_id)
     if not d:
         return _flash("bad", "Device not found.", 404)
@@ -291,8 +356,14 @@ async def revoke_device(device_id: int, request: Request, admin: dict = Depends(
 
 
 @router.post("/devices/{device_id}/edit", dependencies=[Depends(csrf_protect)])
-async def edit_device(device_id: int, request: Request, device_type: str = Form(...), nickname: str = Form(""),
-                      admin: dict = Depends(require_admin), session: Session = Depends(get_session)):
+async def edit_device(
+    device_id: int,
+    request: Request,
+    device_type: str = Form(...),
+    nickname: str = Form(""),
+    admin: dict = Depends(require_admin),
+    session: Session = Depends(get_session),
+):
     d = session.get(Device, device_id)
     if not d:
         return _flash("bad", "Device not found.", 404)
@@ -301,8 +372,9 @@ async def edit_device(device_id: int, request: Request, device_type: str = Form(
     except ValueError:
         return _flash("bad", "Unknown device type.", 400)
     if dtype == DeviceType.phone and d.person_uid:
-        for other in session.exec(select(Device).where(Device.person_uid == d.person_uid, Device.type == "phone",
-                                                       Device.id != d.id)).all():
+        for other in session.exec(
+            select(Device).where(Device.person_uid == d.person_uid, Device.type == "phone", Device.id != d.id)
+        ).all():
             other.type = DeviceType.other.value
             session.add(other)
             audit(session, "phone_demoted", actor=admin["name"], target=other.mac, commit=False)
@@ -317,8 +389,9 @@ async def edit_device(device_id: int, request: Request, device_type: str = Form(
 
 @router.post("/people/{uid}/revoke", dependencies=[Depends(csrf_protect)])
 @router.post("/people/{uid}/block", dependencies=[Depends(csrf_protect)])
-async def revoke_person(uid: str, request: Request, admin: dict = Depends(require_admin),
-                        session: Session = Depends(get_session)):
+async def revoke_person(
+    uid: str, request: Request, admin: dict = Depends(require_admin), session: Session = Depends(get_session)
+):
     p = session.get(Person, uid)
     if not p:
         return _flash("bad", "Person not found.", 404)
@@ -331,8 +404,9 @@ async def revoke_person(uid: str, request: Request, admin: dict = Depends(requir
 
 
 @router.post("/devices/{device_id}/block", dependencies=[Depends(csrf_protect)])
-async def block_device(device_id: int, request: Request, admin: dict = Depends(require_admin),
-                       session: Session = Depends(get_session)):
+async def block_device(
+    device_id: int, request: Request, admin: dict = Depends(require_admin), session: Session = Depends(get_session)
+):
     device = session.get(Device, device_id)
     if not device:
         return _flash("bad", "Device not found.", 404)
@@ -345,8 +419,9 @@ async def block_device(device_id: int, request: Request, admin: dict = Depends(r
 
 
 @router.post("/devices/{device_id}/unblock", dependencies=[Depends(csrf_protect)])
-async def unblock_device(device_id: int, request: Request, admin: dict = Depends(require_admin),
-                         session: Session = Depends(get_session)):
+async def unblock_device(
+    device_id: int, request: Request, admin: dict = Depends(require_admin), session: Session = Depends(get_session)
+):
     device = session.get(Device, device_id)
     if not device:
         return _flash("bad", "Device not found.", 404)
@@ -355,13 +430,16 @@ async def unblock_device(device_id: int, request: Request, admin: dict = Depends
     except OPNsenseError as exc:
         return _backend_failure(request, session, exc, "Unblock saved, but updating OPNsense failed. It will be retried.")
     owner = blocked_owner(session, device.mac)
-    return _flash("warn" if owner else "ok", "Device block removed. " +
-                  ("The owner is still blocked." if owner else "This device can sign in again."))
+    return _flash(
+        "warn" if owner else "ok",
+        "Device block removed. " + ("The owner is still blocked." if owner else "This device can sign in again."),
+    )
 
 
 @router.post("/people/{uid}/unblock", dependencies=[Depends(csrf_protect)])
-async def unblock_person(uid: str, request: Request, admin: dict = Depends(require_admin),
-                         session: Session = Depends(get_session)):
+async def unblock_person(
+    uid: str, request: Request, admin: dict = Depends(require_admin), session: Session = Depends(get_session)
+):
     p = session.get(Person, uid)
     if not p:
         return _flash("bad", "Person not found.", 404)
@@ -373,8 +451,15 @@ async def unblock_person(uid: str, request: Request, admin: dict = Depends(requi
 
 
 @router.post("/unidentified/{mac}/adopt", dependencies=[Depends(csrf_protect)])
-async def adopt(mac: str, request: Request, contact_uid: str = Form(...), device_type: str = Form("other"),
-                nickname: str = Form(""), admin: dict = Depends(require_admin), session: Session = Depends(get_session)):
+async def adopt(
+    mac: str,
+    request: Request,
+    contact_uid: str = Form(...),
+    device_type: str = Form("other"),
+    nickname: str = Form(""),
+    admin: dict = Depends(require_admin),
+    session: Session = Depends(get_session),
+):
     svc = _svc(request)
     mac_n = normalize_mac(mac)
     if not mac_n:
@@ -391,8 +476,7 @@ async def adopt(mac: str, request: Request, contact_uid: str = Form(...), device
     except ValueError:
         dtype = DeviceType.other
     try:
-        await svc.devices.adopt(session, mac=mac_n, contact=contact, device_type=dtype, nickname=nickname,
-                                actor=admin["name"])
+        await svc.devices.adopt(session, mac=mac_n, contact=contact, device_type=dtype, nickname=nickname, actor=admin["name"])
     except DeviceBlocked:
         return _flash("bad", f"{mac_n} or its owner is blocked. Unblock them before assigning this device.", 409)
     except PersonBlocked:
@@ -403,8 +487,9 @@ async def adopt(mac: str, request: Request, contact_uid: str = Form(...), device
 
 
 @router.post("/unidentified/{mac}/remove", dependencies=[Depends(csrf_protect)])
-async def remove_unidentified(mac: str, request: Request, admin: dict = Depends(require_admin),
-                              session: Session = Depends(get_session)):
+async def remove_unidentified(
+    mac: str, request: Request, admin: dict = Depends(require_admin), session: Session = Depends(get_session)
+):
     mac_n = normalize_mac(mac)
     if not mac_n:
         return _flash("bad", "Invalid MAC.", 400)
@@ -418,6 +503,8 @@ async def remove_unidentified(mac: str, request: Request, admin: dict = Depends(
 # ---------------------------------------------------------------- events
 @router.get("/events")
 async def events(request: Request, admin: dict = Depends(require_admin)):
-    return StreamingResponse(sse_stream(request, request.headers.get("last-event-id")),
-                             media_type="text/event-stream",
-                             headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
+    return StreamingResponse(
+        sse_stream(request, request.headers.get("last-event-id")),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+    )

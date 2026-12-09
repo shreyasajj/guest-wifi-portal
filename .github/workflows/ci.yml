@@ -1,56 +1,56 @@
+# CI on every push and pull request, from the shared workflows in shreyasajj/ci. Every push to main
+# that passes CI is released as vX.Y.Z: the image goes to GHCR as ghcr.io/<owner>/guest-wifi-portal
+# with the version, `latest` and the short commit as tags, and a GitHub release is created.
+#
+# The required status check is `report / CI passed`: keep the job id `report`.
 name: CI
 
 on:
-  pull_request:
-    branches: [main]
   push:
     branches: [main]
+  pull_request:
   workflow_dispatch:
-    inputs:
-      bump:
-        description: Version part to bump for the release
-        type: choice
-        options: [patch, minor, major]
-        default: patch
 
-permissions:
-  contents: read
-
+# Pushes to main share one group and never cancel each other, so releases are made in order;
+# pull requests get a group per ref and cancel older runs.
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ${{ github.event_name == 'push' && 'release' || format('ci-{0}', github.ref) }}
+  cancel-in-progress: ${{ github.event_name != 'push' }}
 
-env:
-  IMAGE: ghcr.io/${{ github.repository_owner }}/guest-wifi-portal
+permissions: {}
 
 jobs:
-  portal-tests:
-    name: Tests
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
-        with:
-          python-version: "3.12"
-          cache: pip
-          cache-dependency-path: requirements*.txt
-      - run: pip install -r requirements-dev.txt
-      - run: python -m pytest -q
+  ci:
+    permissions:
+      contents: read
+    uses: shreyasajj/ci/.github/workflows/python.yml@latest
+    with:
+      # The image runs Python 3.12 (Dockerfile), so the tests do too.
+      python-version: "3.12"
+      # Compiled from requirements-test.in with hashes; see the README's Development section.
+      install: pip install -r requirements-test.txt
+      source: app
+      unit: tests
 
-  docker-build:
-    name: Docker build
+  # The image builds and the container answers /healthz before anything is merged.
+  docker:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v7
-      - uses: docker/setup-buildx-action@v4
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Build image
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           load: true
           tags: guest-wifi-portal:ci
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
       - name: Smoke test (container starts and /healthz answers)
         run: |
           docker run -d --name smoke -p 8080:8080 \
@@ -63,118 +63,73 @@ jobs:
           docker logs smoke
           exit 1
 
-  # The one check branch protection requires. It fails if any job above failed or was cancelled.
-  ci-ok:
-    name: CI passed
+  report:
+    needs: [ci, docker]
     if: always()
-    needs: [portal-tests, docker-build]
-    runs-on: ubuntu-latest
-    steps:
-      - name: All jobs succeeded
-        run: |
-          echo '${{ toJSON(needs) }}'
-          [ "${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped') }}" = "false" ]
-
-  # Dependabot PRs merge themselves once every check passed.
-  automerge:
-    name: Merge Dependabot PR
-    if: github.event_name == 'pull_request' && github.event.pull_request.user.login == 'dependabot[bot]'
-    needs: [ci-ok]
-    runs-on: ubuntu-latest
     permissions:
-      contents: write
-      pull-requests: write
-      actions: write
-    env:
-      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      GH_REPO: ${{ github.repository }}
-      PR: ${{ github.event.pull_request.number }}
-    steps:
-      - name: Merge, or ask Dependabot to rebase if main moved on
-        run: |
-          if ! out=$(gh pr merge "$PR" --merge --delete-branch 2>&1); then
-            echo "$out"
-            # Another PR merged first, so this branch is behind main. The rebase reruns CI, which merges it then.
-            if echo "$out" | grep -qi "not up to date"; then
-              gh pr comment "$PR" --body "@dependabot rebase"
-              exit 0
-            fi
-            exit 1
-          fi
-          echo "$out"
-          # A merge made with GITHUB_TOKEN doesn't start a push run, so start the release run on main.
-          gh workflow run ci.yml --ref main
+      contents: read
+      actions: read
+    uses: shreyasajj/ci/.github/workflows/report.yml@latest
+    with:
+      needs: ${{ toJSON(needs) }}
 
-  publish:
-    name: Publish image and release
-    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
-    needs: [ci-ok]
-    runs-on: ubuntu-latest
-    concurrency:
-      group: release
-      cancel-in-progress: false
+  version:
+    needs: report
+    if: github.event_name == 'push' && github.ref_name == github.event.repository.default_branch
     permissions:
-      contents: write
+      contents: read
+    uses: shreyasajj/ci/.github/workflows/next-version.yml@latest
+
+  build:
+    needs: version
+    if: needs.version.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
       packages: write
     env:
-      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      IMAGE: ghcr.io/${{ github.repository_owner }}/guest-wifi-portal
     steps:
-      - uses: actions/checkout@v7
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
-      - name: Next version
-        id: version
-        env:
-          BUMP: ${{ inputs.bump || 'patch' }}
-        run: |
-          last=$(git tag -l 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -1)
-          if [ -z "$last" ]; then
-            next=0.1.0
-          elif git tag --points-at HEAD | grep -qx "$last"; then
-            echo "HEAD is already released as $last"; echo "skip=true" >> "$GITHUB_OUTPUT"; exit 0
-          else
-            IFS=. read -r major minor patch <<< "${last#v}"
-            case "$BUMP" in
-              major) next="$((major + 1)).0.0" ;;
-              minor) next="$major.$((minor + 1)).0" ;;
-              *)     next="$major.$minor.$((patch + 1))" ;;
-            esac
-          fi
-          echo "version=$next" >> "$GITHUB_OUTPUT"
-          echo "Releasing v$next (previous: ${last:-none})"
-      - if: steps.version.outputs.skip != 'true'
-        uses: docker/setup-qemu-action@v4
-      - if: steps.version.outputs.skip != 'true'
-        uses: docker/setup-buildx-action@v4
-      - if: steps.version.outputs.skip != 'true'
-        uses: docker/login-action@v4
+          persist-credentials: false
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - if: steps.version.outputs.skip != 'true'
+      - name: Image tags
         id: meta
-        uses: docker/metadata-action@v6
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ${{ env.IMAGE }}
           tags: |
             type=raw,value=latest
-            type=raw,value=${{ steps.version.outputs.version }}
+            type=raw,value=${{ needs.version.outputs.version }}
             type=sha,format=short
-      - if: steps.version.outputs.skip != 'true'
-        uses: docker/build-push-action@v7
+      - name: Build and push
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           platforms: linux/amd64,linux/arm64
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-      - name: GitHub release
-        if: steps.version.outputs.skip != 'true'
-        env:
-          V: ${{ steps.version.outputs.version }}
-        run: |
-          gh release create "v$V" --target "$GITHUB_SHA" --title "v$V" --generate-notes \
-            --notes "Image: \`${IMAGE}:$V\`"
+
+  publish:
+    needs: [version, build]
+    if: needs.version.outputs.release == 'true'
+    permissions:
+      contents: write
+    uses: shreyasajj/ci/.github/workflows/publish.yml@latest
+    with:
+      version: ${{ needs.version.outputs.version }}
+      tag: ${{ needs.version.outputs.tag }}
+      notes: ${{ needs.version.outputs.notes }}

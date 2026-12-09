@@ -8,6 +8,7 @@ Rules (see spec):
   * candidates exist, none has a BDAY             -> NEEDS_APPROVAL
   * no candidate                                  -> REJECT
 """
+
 from __future__ import annotations
 
 import re

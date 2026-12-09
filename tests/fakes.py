@@ -1,4 +1,5 @@
 """Stateful fakes for OPNsense and Nextcloud CardDAV, served through httpx.MockTransport."""
+
 from __future__ import annotations
 
 import json
@@ -26,8 +27,19 @@ class FakeOPNsense:
         self.fail_next: int | None = None
 
     def add_arp(self, ip: str, mac: str, intf: str = "vlan0.20", expired: bool = False):
-        self.arp.append({"mac": mac, "ip": ip, "intf": intf, "expired": expired, "expires": 1200,
-                         "permanent": False, "type": "ethernet", "manufacturer": "", "hostname": ""})
+        self.arp.append(
+            {
+                "mac": mac,
+                "ip": ip,
+                "intf": intf,
+                "expired": expired,
+                "expires": 1200,
+                "permanent": False,
+                "type": "ethernet",
+                "manufacturer": "",
+                "hostname": "",
+            }
+        )
 
     def transport(self) -> httpx.MockTransport:
         return httpx.MockTransport(self.handle)
@@ -41,11 +53,21 @@ class FakeOPNsense:
             return httpx.Response(code, text="boom")
 
         if path == "captiveportal/settings/search_zones":
-            return httpx.Response(200, json={"rows": [{"uuid": ZONE_UUID, "zoneid": "0", "enabled": "1",
-                                                       "description": "Guest"}], "total": 1})
+            return httpx.Response(
+                200, json={"rows": [{"uuid": ZONE_UUID, "zoneid": "0", "enabled": "1", "description": "Guest"}], "total": 1}
+            )
         if path == f"captiveportal/settings/get_zone/{ZONE_UUID}":
-            return httpx.Response(200, json={"zone": {"enabled": "1", "allowedMACAddresses": {
-                m: {"value": m, "selected": 1} for m in self.allowed} if self.allowed else {"": {"value": "", "selected": 1}}}})
+            return httpx.Response(
+                200,
+                json={
+                    "zone": {
+                        "enabled": "1",
+                        "allowedMACAddresses": {m: {"value": m, "selected": 1} for m in self.allowed}
+                        if self.allowed
+                        else {"": {"value": "", "selected": 1}},
+                    }
+                },
+            )
         if path == f"captiveportal/settings/set_zone/{ZONE_UUID}":
             raw = body["zone"]["allowedMACAddresses"]
             self.allowed = [m for m in raw.split(",") if m]
@@ -81,8 +103,16 @@ class FakeOPNsense:
             self.blocked_alias = [m for m in body["alias"]["content"].split("\n") if m]
             return httpx.Response(200, json={"result": "saved"})
         if path == f"firewall/alias/get_item/{ALIAS_UUID}":
-            return httpx.Response(200, json={"alias": {"name": "GUEST_AUTH_MACS", "type": {"mac": {"selected": 1}},
-                                                       "content": {m: {"value": m, "selected": 1} for m in self.alias}}})
+            return httpx.Response(
+                200,
+                json={
+                    "alias": {
+                        "name": "GUEST_AUTH_MACS",
+                        "type": {"mac": {"selected": 1}},
+                        "content": {m: {"value": m, "selected": 1} for m in self.alias},
+                    }
+                },
+            )
         if path == f"firewall/alias/set_item/{ALIAS_UUID}":
             self.alias = [m for m in body["alias"]["content"].split("\n") if m]
             return httpx.Response(200, json={"result": "saved"})
@@ -134,11 +164,16 @@ class FakeCardDAV:
             parts = []
             for href, c in self.cards.items():
                 text = c["text"].replace("&", "&amp;").replace("<", "&lt;")
-                parts.append(f"<d:response><d:href>{href}</d:href><d:propstat><d:prop><d:getetag>{c['etag']}</d:getetag>"
-                             f"<card:address-data>{text}</card:address-data></d:prop>"
-                             f"<d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>")
-            xml = ('<?xml version="1.0"?><d:multistatus xmlns:d="DAV:" xmlns:card="urn:ietf:params:xml:ns:carddav">'
-                   + "".join(parts) + "</d:multistatus>")
+                parts.append(
+                    f"<d:response><d:href>{href}</d:href><d:propstat><d:prop><d:getetag>{c['etag']}</d:getetag>"
+                    f"<card:address-data>{text}</card:address-data></d:prop>"
+                    f"<d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"
+                )
+            xml = (
+                '<?xml version="1.0"?><d:multistatus xmlns:d="DAV:" xmlns:card="urn:ietf:params:xml:ns:carddav">'
+                + "".join(parts)
+                + "</d:multistatus>"
+            )
             return httpx.Response(207, content=xml.encode(), headers={"Content-Type": "application/xml"})
         card = self.cards.get(path)
         if request.method == "GET":

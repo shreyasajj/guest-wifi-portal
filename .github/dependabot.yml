@@ -1,25 +1,41 @@
-# Weekly dependency PRs. CI merges them on its own once "CI passed" is green
-# (job "Merge Dependabot PR" in workflows/ci.yml), which then publishes a release.
+# Weekly grouped updates of the pip dependencies, the pinned GitHub Actions and the Docker base
+# image (the shreyasajj/ci workflows are used at @latest and need no updates). Every update is
+# auto-merged once `report / CI passed` is green (workflows/automerge.yml), which then releases.
 version: 2
 updates:
-  - package-ecosystem: pip
-    directory: /
-    schedule: { interval: weekly, day: monday, time: "06:00" }
-    open-pull-requests-limit: 5
-    groups:
-      python-minor-patch:
-        update-types: [minor, patch]
-
   - package-ecosystem: github-actions
     directory: /
-    schedule: { interval: weekly, day: monday, time: "06:00" }
+    schedule:
+      interval: weekly
+    # Wait a week before proposing a new release; security updates are not delayed.
+    cooldown:
+      default-days: 7
     groups:
-      actions:
+      github-actions:
         patterns: ["*"]
+    commit-message:
+      prefix: fix(deps)
+
+  - package-ecosystem: pip
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      pip:
+        patterns: ["*"]
+    commit-message:
+      prefix: fix(deps)
 
   - package-ecosystem: docker
     directory: /
-    schedule: { interval: weekly, day: monday, time: "06:00" }
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: fix(deps)
     ignore:
       # Moving to a new Python minor (3.12 -> 3.13) is a deliberate change: the tests run on 3.12.
       - dependency-name: python

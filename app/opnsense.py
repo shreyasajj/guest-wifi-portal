@@ -25,19 +25,21 @@ retries once with the pre-25.7 camelCase name (see _request).
     POST /api/firewall/alias/set_item/{uuid}                body: alias.content (newline list)
     POST /api/firewall/alias/reconfigure
 """
+
 from __future__ import annotations
 
 import asyncio
 import ipaddress
 import logging
 import time
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
-from typing import Any, Callable, Iterable
+from typing import Any
 
 import httpx
 
-from .macs import normalize_mac
 from .diagnostics import set_backend
+from .macs import normalize_mac
 
 log = logging.getLogger(__name__)
 
@@ -339,8 +341,15 @@ class OPNsenseClient:
             if ends is not None and ends < now:
                 active = False
             out.append(
-                Lease(mac=mac, ip=ip, interface=next(iter(iface_names), ""), active=active,
-                      starts=starts, ends=ends, hostname=r.get("hostname") or "")
+                Lease(
+                    mac=mac,
+                    ip=ip,
+                    interface=next(iter(iface_names), ""),
+                    active=active,
+                    starts=starts,
+                    ends=ends,
+                    hostname=r.get("hostname") or "",
+                )
             )
         return out
 
@@ -400,8 +409,7 @@ class OPNsenseClient:
 class AccessController:
     """Grants or removes access according to ACCESS_MODE (zone, alias or both)."""
 
-    def __init__(self, client: OPNsenseClient, *, use_zone: bool, use_alias: bool,
-                 blocked_client: OPNsenseClient | None = None):
+    def __init__(self, client: OPNsenseClient, *, use_zone: bool, use_alias: bool, blocked_client: OPNsenseClient | None = None):
         self.client = client
         self.use_zone = use_zone
         self.use_alias = use_alias
@@ -428,8 +436,10 @@ class AccessController:
             if self.blocked_client:
                 await self.clear_blocked_states(set(macs))
             elif self.use_alias:
-                raise OPNsenseError("Internet blocking requires a dedicated blocked-MAC alias and guest-interface deny rule. "
-                                    "Configure OPNSENSE_BLOCKED_ALIAS_NAME after creating the alias and rule.")
+                raise OPNsenseError(
+                    "Internet blocking requires a dedicated blocked-MAC alias and guest-interface deny rule. "
+                    "Configure OPNSENSE_BLOCKED_ALIAS_NAME after creating the alias and rule."
+                )
 
     async def unblock(self, *macs: str) -> None:
         async with self._block_lock:
