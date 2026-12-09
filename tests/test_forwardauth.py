@@ -39,7 +39,7 @@ def with_blocks(services, opn):
 def traefik(app, services, opn):
     """Requests as Traefik makes them: from the trusted proxy, X-Forwarded-For set to the client."""
     services.neighbors.ttl = 0
-    services.settings.forward_auth_trusted_networks = "192.168.1.0/24"
+    services.settings.forward_auth_untrusted_networks = "10.0.20.0/24, 2001:db8:20::/64"  # the guest VLAN
     for ip, mac in ((GUEST_IP, GUEST_MAC), (OTHER_IP, OTHER_MAC), (SAM_IP, SAM_MAC)):
         opn.add_arp(ip, mac)
     with TestClient(app, client=(PROXY_IP, 40000)) as client:
@@ -152,13 +152,21 @@ async def test_device_without_owner_never_gets_elevated(traefik, session):
     assert both(traefik) == (200, 403)
 
 
-async def test_trusted_network_passes_both_without_a_device(traefik):
-    assert both(traefik, "192.168.1.10") == (200, 200)
+async def test_clients_outside_the_untrusted_networks_pass_both_without_a_device(traefik):
+    assert both(traefik, "192.168.1.10") == (200, 200)  # LAN
+    assert both(traefik, "203.0.113.5") == (200, 200)  # anything not listed, the internet included
 
 
-async def test_trusted_network_is_off_by_default(traefik, services):
-    services.settings.forward_auth_trusted_networks = ""
+async def test_without_untrusted_networks_every_client_needs_a_device(traefik, services, session):
+    services.settings.forward_auth_untrusted_networks = ""
     assert both(traefik, "192.168.1.10") == (403, 403)
+    assert both(traefik, "203.0.113.5") == (403, 403)
+    await register(services, session)
+    assert both(traefik) == (200, 403)
+
+
+async def test_unreadable_client_address_needs_a_device(traefik):
+    assert both(traefik, "not-an-ip") == (403, 403)
 
 
 # ----------------------------------------------------- inheritance, timing
@@ -206,7 +214,7 @@ async def test_spoofed_forwarding_headers_cookies_and_parameters_are_ignored(tra
     await register(services, session)
     set_level(services, session, MAYA.uid, "elevated")
     await register(services, session, SAM_MAC, contact=SAM)
-    # Sam prepends Maya's address and a trusted-network address: only the hop Traefik appended counts.
+    # Sam prepends Maya's address and a LAN address: only the hop Traefik appended counts.
     assert check(traefik, ELEVATED, ip=f"{GUEST_IP}, 192.168.1.10, {SAM_IP}") == 403
     assert check(traefik, ELEVATED, ip=f"192.168.1.10, {SAM_IP}") == 403
     spoofed = {
@@ -222,7 +230,7 @@ async def test_spoofed_forwarding_headers_cookies_and_parameters_are_ignored(tra
 
 
 async def test_missing_forwarded_for_or_only_proxies_is_denied(traefik, services, session):
-    services.settings.forward_auth_trusted_networks = "10.0.0.0/8"  # even with the proxy inside it
+    # the proxy (10.0.0.2) is outside the untrusted networks, yet a check about the proxy itself is refused
     assert traefik.get(STANDARD).status_code == 403
     assert check(traefik, STANDARD, ip=PROXY_IP) == 403
 
@@ -259,15 +267,15 @@ async def test_ipv6_clients_are_found_through_ndp(traefik, services, session, op
     opn.ndp = [
         {"ip": GUEST_V6, "mac": GUEST_MAC, "intf": "vlan0.20", "manufacturer": "", "intf_description": "GUEST"},
         {"ip": "fe80::1%vlan0.20", "mac": SAM_MAC, "intf": "vlan0.20", "manufacturer": "", "intf_description": "GUEST"},
-        {"ip": "2001:db8:99::1", "mac": SAM_MAC, "intf": "igb0", "manufacturer": "", "intf_description": "LAN"},
+        {"ip": "2001:db8:20::99", "mac": SAM_MAC, "intf": "igb0", "manufacturer": "", "intf_description": "LAN"},
     ]
     assert both(traefik, GUEST_V6) == (200, 200)
-    assert both(traefik, "2001:db8:99::1") == (403, 403)  # not on a guest interface
+    assert both(traefik, "2001:db8:20::99") == (403, 403)  # neighbor entry not on a guest interface
     assert both(traefik, f"::ffff:{GUEST_IP}") == (200, 200)  # IPv4-mapped
+    assert both(traefik, "::ffff:10.0.20.200") == (403, 403)  # IPv4-mapped guest address stays untrusted
 
 
-async def test_ipv6_trusted_network(traefik, services):
-    services.settings.forward_auth_trusted_networks = "fd00:1::/64"
+async def test_ipv6_outside_the_untrusted_networks_passes(traefik):
     assert both(traefik, "fd00:1::5") == (200, 200)
 
 
@@ -277,7 +285,7 @@ async def test_opnsense_failure_denies(traefik, services, session, opn):
     opn.fail_next = 500
     r = traefik.get(STANDARD, headers={"X-Forwarded-For": GUEST_IP})
     assert r.status_code == 503
-    assert check(traefik, STANDARD, ip="192.168.1.10") == 200  # trusted networks need no lookup
+    assert check(traefik, STANDARD, ip="192.168.1.10") == 200  # outside the untrusted networks: no lookup
 
 
 async def test_database_failure_denies(traefik, services, session, monkeypatch):

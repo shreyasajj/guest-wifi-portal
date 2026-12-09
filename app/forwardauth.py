@@ -51,7 +51,7 @@ def parse_required_access(query: str) -> AccessLevel:
         raise InvalidRequiredAccess("unknown access level") from exc
 
 
-def _ip(value: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+def parse_ip(value: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
     try:
         address = ipaddress.ip_address(value.split("%", 1)[0].strip())
     except ValueError:
@@ -77,17 +77,17 @@ class NeighborResolver:
     async def _refresh(self) -> dict:
         table = {}
         for entry in await self.client.get_arp(self.interfaces):
-            address = _ip(entry.ip)
+            address = parse_ip(entry.ip)
             if address is not None and not entry.expired:
                 table[address] = entry.mac
         for entry in await self.client.get_ndp(self.interfaces):
-            address = _ip(entry.ip)
+            address = parse_ip(entry.ip)
             if address is not None and not address.is_link_local:
                 table[address] = entry.mac
         return table
 
     async def mac_for(self, ip: str) -> str | None:
-        address = _ip(ip)
+        address = parse_ip(ip)
         if address is None:
             return None
         async with self._lock:

@@ -15,7 +15,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, PlainTextResponse, Response
 
 from ..db import session_scope
-from ..forwardauth import InvalidRequiredAccess, decide, parse_required_access
+from ..forwardauth import InvalidRequiredAccess, decide, parse_ip, parse_required_access
 from ..security import _in_any, resolve_client_ip
 
 log = logging.getLogger(__name__)
@@ -30,6 +30,14 @@ NOT_REGISTERED = "This service is only available to registered devices on the gu
 UNAVAILABLE = "Access could not be checked right now. Try again in a moment."
 METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
 HEADERS = {"Cache-Control": "no-store"}
+
+
+def needs_device(ip: str, untrusted) -> bool:
+    """Clients in FORWARD_AUTH_UNTRUSTED_NETWORKS must be registered; everyone else passes. With no
+    networks configured, or an address that can't be read, every client must be registered."""
+    if not untrusted or parse_ip(ip) is None:
+        return True
+    return _in_any(ip, untrusted)
 
 
 def _deny(status: int, message: str, link: str = "") -> Response:
@@ -47,7 +55,7 @@ async def verify(request: Request) -> Response:
     st = svc.settings
     peer = request.client.host if request.client else ""
     # Only the reverse proxy may ask, and it must say who the client is. Asked directly (or without
-    # X-Forwarded-For), the "client" would be the proxy itself, which may sit in a trusted network.
+    # X-Forwarded-For), the "client" would be the proxy itself, which is outside the untrusted networks.
     xff = request.headers.get("x-forwarded-for")
     if not _in_any(peer, st.trusted_proxy_networks) or not xff:
         log.warning("forward auth: refused a check that did not come through a trusted proxy")
@@ -62,8 +70,8 @@ async def verify(request: Request) -> Response:
     if _in_any(ip, st.trusted_proxy_networks):
         # Every hop is a proxy: no client to identify. A proxy is never trusted on its own behalf.
         return _deny(403, NOT_REGISTERED)
-    if _in_any(ip, st.forward_auth_trusted):
-        return PlainTextResponse("ok", headers={**HEADERS, "X-Guest-Access": "trusted-network"})
+    if not needs_device(ip, st.forward_auth_untrusted):
+        return PlainTextResponse("ok", headers={**HEADERS, "X-Guest-Access": "outside-untrusted-networks"})
 
     try:
         mac = await svc.neighbors.mac_for(ip)

@@ -313,7 +313,7 @@ Use two routers with a `Host()` rule each. Add an `ipAllowList` middleware (`192
 
 ## Traefik ForwardAuth: standard and elevated access
 
-The portal can also decide which of your **websites** a guest device may open. Traefik asks `GET /auth/verify` before every request to a protected router; the portal finds the device from its IP (ARP for IPv4, NDP for IPv6, guest interfaces only) and answers `200` (let it through) or `403` (Traefik shows the portal's answer to the guest).
+The portal can also decide which of your **websites** a guest device may open. Only clients from the networks in `FORWARD_AUTH_UNTRUSTED_NETWORKS` (your guest VLAN) are checked; everyone else passes. Traefik asks `GET /auth/verify` before every request to a protected router; the portal finds the device from its IP (ARP for IPv4, NDP for IPv6, guest interfaces only) and answers `200` (let it through) or `403` (Traefik shows the portal's answer to the guest).
 
 ### Three kinds of access
 
@@ -333,7 +333,7 @@ Elevated access belongs to a **person**, not a device: all their registered devi
 | Revoked device | 403 | 403 |
 | Blocked device (dashboard or blocked alias) | 403 | 403 |
 | Device of a blocked person (even if elevated) | 403 | 403 |
-| Client in `FORWARD_AUTH_TRUSTED_NETWORKS` | 200 | 200 |
+| Client **outside** `FORWARD_AUTH_UNTRUSTED_NETWORKS` (LAN, internet, ...) | 200 | 200 |
 
 A registered guest without elevated access gets `403` with *"Your device is registered, but you do not have permission to access this service. Contact the network administrator if you need additional access."* and no link to the portal, since signing in again changes nothing. An unknown device gets a `403` that links to `PUBLIC_GUEST_URL` (a link, never a redirect, so there is no redirect loop and nothing to abuse as an open redirect). If OPNsense or the database can't be reached, the answer is `503`: access is denied, never assumed.
 
@@ -458,9 +458,20 @@ OPNSENSE_ALIAS_NAME=GUEST_AUTH_MACS
 OPNSENSE_BLOCKED_ALIAS_NAME=GUEST_BLOCKED_MACS
 ```
 
-OPNsense decides **network** access: who reaches the internet and the reverse proxy, and who is blocked. Traefik decides **website** access: which hostnames a device may open, standard or elevated. Unknown guests usually can reach Traefik (they need it for the sign-in page), so ForwardAuth is what keeps them out of every other site on that proxy. A request from the internet comes from an address with no guest neighbor entry and is denied too. Put those sites behind other authentication if they also need to work from outside.
+OPNsense decides **network** access: who reaches the internet and the reverse proxy, and who is blocked. Traefik decides **website** access: which hostnames a device may open, standard or elevated. Unknown guests usually can reach Traefik (they need it for the sign-in page), so ForwardAuth is what keeps them out of every other site on that proxy.
 
-`FORWARD_AUTH_TRUSTED_NETWORKS` (empty by default) lets your own LAN through both middlewares without a registered device. List only networks you fully trust. Never the guest VLAN, and never the proxy's own address: a check whose only hops are trusted proxies is refused anyway.
+### Which clients are checked: `FORWARD_AUTH_UNTRUSTED_NETWORKS`
+
+List the networks whose clients must have a registered device (and elevated access on elevated sites). Every other client passes both middlewares without a check:
+
+```ini
+FORWARD_AUTH_UNTRUSTED_NETWORKS=10.0.20.0/24,2001:db8:20::/64
+```
+
+- **List every prefix the guest VLAN uses, IPv4 and IPv6.** A guest whose IPv6 address isn't listed reaches every protected site, elevated ones included. If the guest VLAN gets a delegated or changing IPv6 prefix, list the whole delegation, or turn IPv6 off on the guest VLAN.
+- **Everything not listed passes**, including **requests from the internet** when a protected host is reachable from outside. Then the middleware does nothing for those visitors, so the application's own login is what protects them.
+- **Empty (the default) checks every client**: LAN and internet clients need a registered guest device too. A missing setting therefore never opens everything.
+- Fail-safe rules still apply to everyone: a check must come from `TRUSTED_PROXIES` with `X-Forwarded-For`, a check about a proxy address itself is refused, and a client address that can't be read counts as untrusted.
 
 ---
 
