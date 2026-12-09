@@ -478,3 +478,17 @@ async def test_api_access_admin_token_changes_levels(app, services, session):
     session.expire_all()
     assert session.get(Person, MAYA.uid).access_level == "elevated"
     assert session.exec(select(AuditLog).where(AuditLog.action == "access_level_changed")).one().actor == "api_access_admin"
+
+
+async def test_opnsense_outage_is_not_retried_on_every_check(traefik, services, session, opn):
+    """During an outage, checks within the cache window fail fast instead of queueing behind OPNsense."""
+    await register(services, session)
+    services.neighbors.ttl = 5
+    services.neighbors.forget()
+    opn.fail_next = 500
+    assert check(traefik, STANDARD) == 503
+    arp_calls = sum(1 for _, path, _ in opn.calls if path == "diagnostics/interface/get_arp")
+    assert check(traefik, STANDARD) == 503
+    assert sum(1 for _, path, _ in opn.calls if path == "diagnostics/interface/get_arp") == arp_calls
+    services.neighbors.forget()  # the window passes
+    assert check(traefik, STANDARD) == 200

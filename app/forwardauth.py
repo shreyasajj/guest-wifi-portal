@@ -64,7 +64,9 @@ class NeighborResolver:
     """IP -> MAC from the OPNsense ARP (IPv4) and NDP (IPv6) tables of the guest interfaces.
 
     The tables are reused for `ttl` seconds so a page with many assets costs one OPNsense round trip,
-    and concurrent checks share one fetch. Only the IP -> MAC mapping is cached, never a decision."""
+    and concurrent checks share one fetch. A failed fetch is remembered for the same time, so during an
+    OPNsense outage checks are denied at once instead of each waiting for the API to time out. Only the
+    IP -> MAC mapping (or the failure) is cached, never a decision."""
 
     def __init__(self, client: OPNsenseClient, interfaces: list[str] | None, ttl: float):
         self.client = client
@@ -72,6 +74,7 @@ class NeighborResolver:
         self.ttl = ttl
         self._table: dict = {}
         self._fetched = float("-inf")
+        self._error: Exception | None = None
         self._lock = asyncio.Lock()
 
     async def _refresh(self) -> dict:
@@ -92,8 +95,13 @@ class NeighborResolver:
             return None
         async with self._lock:
             if time.monotonic() - self._fetched >= self.ttl:
-                self._table = await self._refresh()  # an OPNsense error propagates: the caller denies
+                try:
+                    self._table, self._error = await self._refresh(), None
+                except Exception as exc:  # noqa: BLE001 - kept and re-raised for every check in the window
+                    self._table, self._error = {}, exc
                 self._fetched = time.monotonic()
+            if self._error is not None:
+                raise self._error  # the caller denies
             return self._table.get(address)
 
     def forget(self) -> None:

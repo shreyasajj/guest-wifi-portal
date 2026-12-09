@@ -347,7 +347,7 @@ Over the API, `GET /api/people` and `GET /api/devices` include `access_level`; c
 
 ### Changes apply on the next request
 
-The level, blocks and revocations are read from the database on **every** check, and nothing caches a decision. A grant or revoke works on the guest's next request: no new sign-in, reconnect, browser restart, or Traefik or portal restart. Only the IP → MAC neighbor table is reused, for `FORWARD_AUTH_NEIGHBOR_CACHE_SECONDS` (5 s by default), so a page with fifty assets costs one OPNsense call.
+The level, blocks and revocations are read from the database on **every** check, and nothing caches a decision. A grant or revoke works on the guest's next request: no new sign-in, reconnect, browser restart, or Traefik or portal restart. Only the IP → MAC neighbor table is reused, for `FORWARD_AUTH_NEIGHBOR_CACHE_SECONDS` (5 s by default), so a page with fifty assets costs one OPNsense call. If OPNsense can't be reached, checks from untrusted networks are denied (`503`) for the same window without asking again, so an outage doesn't stall every page load.
 
 Limits: ForwardAuth runs once per HTTP request. A WebSocket, a stream or a long download that was already allowed keeps going until it closes; a phone app holding a long-lived connection may keep working until it reconnects. If that matters, restart the service or have it end sessions on its own. Changing someone's level doesn't touch OPNsense, so their firewall states and internet access are unaffected. Blocks are different: they also clear firewall states (see [Internet blocking](#internet-blocking-when-guests-have-internet-before-sign-in)).
 
