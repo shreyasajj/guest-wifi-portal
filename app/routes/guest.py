@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, Form, Request
 from fastapi.responses import JSONResponse, RedirectResponse
 from sqlmodel import Session, select
 
+from .. import deviceguess
 from ..approvals import Cooldown
 from ..carddav import CardDAVError
 from ..db import get_session
@@ -260,8 +261,17 @@ async def device_form(request: Request, session: Session = Depends(get_session))
     c = await _contact(request, session, v["uid"])
     if not c:
         return failure_response(request, RuntimeError("Verified contact no longer exists in Nextcloud or the local database"))
-    first = c.display_name.split(" ")[0] if c else "My"
-    return _render(request, "guest/device.html", first_name=first)
+    first = c.display_name.split(" ")[0]
+    h = request.headers
+    g = deviceguess.guess(h.get("user-agent"), h.get("sec-ch-ua-mobile"), h.get("sec-ch-ua-platform"))
+    return _render(
+        request,
+        "guest/device.html",
+        first_name=first,
+        device_type=g.device_type.value,
+        nickname=deviceguess.name(first, g.label),
+        labels=deviceguess.labels(g),
+    )
 
 
 @router.post("/device", dependencies=[Depends(csrf_protect)])
