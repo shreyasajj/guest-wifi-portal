@@ -492,3 +492,62 @@ async def test_opnsense_outage_is_not_retried_on_every_check(traefik, services, 
     assert sum(1 for _, path, _ in opn.calls if path == "diagnostics/interface/get_arp") == arp_calls
     services.neighbors.forget()  # the window passes
     assert check(traefik, STANDARD) == 200
+
+
+# ------------------------------------------------------------- edge cases
+def test_unknown_stored_levels_count_as_standard():
+    from app.models import access_level_of
+
+    assert access_level_of("superuser") == AccessLevel.standard
+    assert access_level_of(None) == AccessLevel.standard
+
+
+async def test_stale_or_unreadable_neighbor_entries_are_ignored(traefik, services, session, opn):
+    await register(services, session)
+    opn.arp = [
+        {"mac": GUEST_MAC, "ip": GUEST_IP, "intf": "vlan0.20", "expired": True},
+        {"mac": SAM_MAC, "ip": "not-an-ip", "intf": "vlan0.20"},
+    ]
+    opn.ndp = [{"ip": "2001:db8:20::7"}, {"mac": SAM_MAC, "intf": "vlan0.20"}]
+    assert both(traefik) == (403, 403)
+
+
+async def test_malformed_ndp_answer_denies(traefik, services, session, opn):
+    await register(services, session)
+    opn.ndp = {"rows": []}
+    assert both(traefik) == (503, 503)
+
+
+async def test_device_whose_owner_row_is_missing_is_denied(traefik, services, session, settings):
+    """Foreign keys normally prevent this; the check still fails closed if the row is gone."""
+    path = settings.database_url.removeprefix("sqlite:///")
+    db = sqlite3.connect(path)  # without PRAGMA foreign_keys
+    db.execute(
+        "INSERT INTO device (mac, person_uid, type, first_seen, online, blocked, revoked) "
+        "VALUES (?, 'ghost', 'other', '2026-01-01 00:00:00', 0, 0, 0)",
+        (GUEST_MAC,),
+    )
+    db.commit()
+    db.close()
+    assert both(traefik) == (403, 403)
+
+
+async def test_admin_access_change_answers_no_change_and_failures(admin_client, services, session, monkeypatch):
+    await register(services, session)
+    token = _admin_csrf(admin_client)
+    r = admin_client.post(f"/admin/people/{MAYA.uid}/access", data={"access_level": "standard"}, headers={"X-CSRF-Token": token})
+    assert "already has standard access" in r.text
+
+    def broken(*_a, **_k):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(services.devices, "set_access_level", broken)
+    r = admin_client.post(f"/admin/people/{MAYA.uid}/access", data={"access_level": "elevated"}, headers={"X-CSRF-Token": token})
+    assert r.headers["x-result-status"] == "502" and r.headers["x-error-reference"]
+
+
+async def test_api_access_level_of_unknown_person(app, services, ha):
+    services.settings.api_access_admin_tokens = ACCESS_TOKEN
+    assert ha.get("/api/people/nobody/access").status_code == 404
+    with TestClient(app, client=(ADMIN_IP, 8), headers={"Authorization": f"Bearer {ACCESS_TOKEN}"}) as client:
+        assert client.put("/api/people/nobody/access", json={"access_level": "elevated"}).status_code == 404
