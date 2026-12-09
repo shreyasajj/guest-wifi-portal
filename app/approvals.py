@@ -266,12 +266,3 @@ class ApprovalService:
                 audit(session, "approval_expired", target=req.id, detail={"mac": req.mac})
                 self.bus.publish(session, "approval_resolved", request_payload(req))
         return expired
-
-    def pending(self, session: Session) -> list[ApprovalRequest]:
-        return list(
-            session.exec(
-                select(ApprovalRequest)
-                .where(ApprovalRequest.status == ApprovalStatus.pending.value)
-                .order_by(col(ApprovalRequest.created_at))
-            ).all()
-        )

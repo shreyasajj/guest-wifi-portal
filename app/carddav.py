@@ -202,17 +202,14 @@ class CardDAVClient:
             raise CardDAVError(f"contact {uid} not found")
         try:
             text, etag = await self._get_card(contact.href)
-            etag = etag or contact.etag
-            for attempt in (1, 2):
+            resp = await self._put_card(contact.href, set_bday_in_vcard(text, bday), etag or contact.etag)
+            if resp.status_code == 412:
+                log.info("ETag conflict writing %s, refetching", uid)
+                text, etag = await self._get_card(contact.href)
                 resp = await self._put_card(contact.href, set_bday_in_vcard(text, bday), etag)
-                if resp.status_code in (200, 201, 204):
-                    return
-                if resp.status_code == 412 and attempt == 1:
-                    log.info("ETag conflict writing %s, refetching", uid)
-                    text, etag = await self._get_card(contact.href)
-                    continue
                 if resp.status_code == 412:
                     raise ETagConflict(f"contact {uid} changed concurrently (ETag mismatch twice)")
+            if resp.status_code not in (200, 201, 204):
                 raise CardDAVError(f"PUT {contact.href}: {resp.status_code}")
         finally:
             self.invalidate()
