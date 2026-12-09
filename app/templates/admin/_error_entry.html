@@ -1,0 +1,33 @@
+{% set d = error.detail %}{% set state = error|error_state %}
+<article class="error-entry error-{{ state }}" id="error-{{ error.target }}">
+  <div class="error-heading">
+    <span class="error-title"><a class="mono" href="/admin/errors?ref={{ error.target|urlencode }}">{{ error.target }}</a>
+    {% if state == 'now' %}<span class="pill bad">Needs attention now</span>
+    {% elif state == 'later' %}<span class="pill warn">Review later</span>
+    {% elif state == 'fixed' %}<span class="pill ok">Fixed itself</span>
+    {% else %}<span class="pill off">Reviewed</span>{% endif %}</span>
+    <time class="sub">{{ error.at.strftime('%Y-%m-%d %H:%M:%S') }} UTC</time>
+  </div>
+  <dl class="error-details">
+    <dt>Operation</dt><dd>{{ d.operation }}</dd>
+    <dt>Failed step</dt><dd><strong>{{ d.step }}</strong></dd>
+    {% if d.backend %}<dt>Backend request</dt><dd class="mono">{{ d.backend }}</dd>{% endif %}
+    <dt>Reason</dt><dd>{{ d.error or d.error_type }}</dd>
+    {% if state == 'now' %}<dt>Status</dt><dd>Still failing: the worker hasn't succeeded since. It retries on its own, so this clears once the cause is fixed.</dd>
+    {% elif state == 'later' %}<dt>Status</dt><dd>A request failed once. Nothing retries it, so it stays here until you mark it reviewed.</dd>
+    {% elif state == 'fixed' %}<dt>Status</dt><dd>The worker succeeded again {{ (error.resolved_at - error.at).total_seconds()|span }} later, at {{ error.resolved_at.strftime('%H:%M:%S') }} UTC. Nothing to do unless it keeps coming back.</dd>
+    {% else %}<dt>Status</dt><dd>Marked reviewed by {{ error.resolved_by }} at {{ error.resolved_at.strftime('%Y-%m-%d %H:%M:%S') }} UTC.</dd>{% endif %}
+  </dl>
+  <details>
+    <summary>More details</summary>
+    <dl class="error-details">
+      <dt>Error type</dt><dd>{{ d.error_type }}</dd>
+      <dt>Source</dt><dd>{{ error.actor }}</dd>
+      {% if d.route %}<dt>Request</dt><dd class="mono">{{ d.method }} {{ d.route }}</dd>{% endif %}
+      {% if d.client_ip %}<dt>Client IP</dt><dd class="mono">{{ d.client_ip }}</dd>{% endif %}
+    </dl>
+  </details>
+  {% if state in ('now', 'later') %}
+  <div class="error-actions"><button class="chip plain" hx-post="/admin/errors/{{ error.target|urlencode }}/review" hx-target="#flash">Mark reviewed</button></div>
+  {% endif %}
+</article>

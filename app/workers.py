@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
@@ -11,10 +12,12 @@ from sqlmodel import Session, delete, select
 from .blocksync import BLOCKED_SOURCE, apply_hand_edits, blocked_unidentified
 from .db import session_scope
 from .devices import device_payload
-from .diagnostics import diagnostic_context, record_failure, set_step
+from .diagnostics import WORKER_PREFIX, diagnostic_context, record_failure, resolve_recovered, set_step
 from .events import audit
 from .models import Device, DeviceType, Event, Person, UnidentifiedDevice, utcnow
 from .opnsense import ArpEntry, CPSession, Lease
+
+log = logging.getLogger(__name__)
 
 
 # ============================================================== presence
@@ -313,7 +316,7 @@ class WorkerRunner:
             try:
                 leases = await self.s.opn.get_leases(st.dhcp_backend, ifaces)
             except Exception as exc:  # noqa: BLE001 - leases are a secondary signal
-                record_failure(exc, settings=st, operation="Presence polling", step="Fetch DHCP leases for presence")
+                record_failure(exc)
         set_step("Update device and person presence")
         import time
 
@@ -341,13 +344,18 @@ class WorkerRunner:
     async def _loop(self, name: str, interval: int, fn) -> None:
         await asyncio.sleep(2)
         while True:
-            with diagnostic_context(f"Background worker: {name}", settings=self.s.settings):
+            with diagnostic_context(f"{WORKER_PREFIX}{name}", settings=self.s.settings) as context:
                 try:
                     await fn()
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:  # noqa: BLE001
                     record_failure(exc)
+                else:
+                    try:
+                        resolve_recovered(context)
+                    except Exception:
+                        log.exception("Could not mark the %s worker's earlier errors as fixed", name)
             await asyncio.sleep(interval)
 
     def start(self) -> None:

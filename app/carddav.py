@@ -12,7 +12,7 @@ from urllib.parse import urljoin, urlsplit
 import httpx
 import vobject
 
-from .diagnostics import set_backend
+from .diagnostics import describe_http_error, set_backend
 from .matching import Contact, normalize_phone
 
 log = logging.getLogger(__name__)
@@ -119,7 +119,7 @@ class CardDAVClient:
         try:
             return await self._http.request(method, url, **kw)
         except httpx.HTTPError as exc:
-            raise CardDAVError(f"{method} {url}: {exc}") from exc
+            raise CardDAVError(f"{method} {url}: {describe_http_error(exc)}") from exc
 
     # ------------------------------------------------------------- reading
     async def fetch_all(self) -> list[Contact]:

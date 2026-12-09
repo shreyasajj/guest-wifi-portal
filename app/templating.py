@@ -33,6 +33,18 @@ def _until(value: datetime | None) -> str:
     return "expired" if secs <= 0 else f"{secs // 60}:{secs % 60:02d}"
 
 
+def _span(seconds: float) -> str:
+    """A short duration, e.g. "40 s", "3 min", "2 h", "5 d"."""
+    secs = max(0, int(seconds))
+    if secs < 60:
+        return f"{secs} s"
+    if secs < 3600:
+        return f"{secs // 60} min"
+    if secs < 86400:
+        return f"{secs // 3600} h"
+    return f"{secs // 86400} d"
+
+
 def _device_hint(ua: str | None) -> str:
     ua = ua or ""
     for needle, label in (
@@ -49,7 +61,7 @@ def _device_hint(ua: str | None) -> str:
     return "Unknown device"
 
 
-templates.env.filters.update(ago=_ago, until=_until, device_hint=_device_hint, is_private=is_randomized)
+templates.env.filters.update(ago=_ago, until=_until, span=_span, device_hint=_device_hint, is_private=is_randomized)
 
 
 def set_site_name(name: str) -> None:
