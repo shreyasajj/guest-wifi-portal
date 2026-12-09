@@ -45,7 +45,7 @@ All names, numbers and addresses in the screenshots are made-up demo data.
 
 ```
 app/             FastAPI app: guest pages, admin UI, REST + SSE API, background workers
-tests/           171 tests with mocked OPNsense and CardDAV
+tests/           unit (100% coverage), component/ and integration/ (Docker image) tests
 deploy/          auto-update timer for the server
 docs/            screenshots
 scripts/         demo server and screenshot generator
@@ -497,7 +497,7 @@ To build from your checkout instead of pulling: `docker compose -f docker-compos
 ### GitHub, CI and automatic deploys
 
 ```
-pull request ──> CI: lint · tests + coverage · Docker build + smoke test ──> "report / CI passed" (required to merge)
+pull request ──> CI: lint · unit (100% coverage) · component · integration (Docker image) ──> "report / CI passed" (required to merge)
 merge to main ─> CI again ──> image :latest, :X.Y.Z, :sha-xxxxxxx on GHCR + release vX.Y.Z
 server ────────> deploy/update.sh every 5 min: pull, restart only if the image changed
 ```
@@ -760,10 +760,23 @@ If the database itself cannot save the diagnostic, the guest still sees an error
 ```bash
 python3.12 -m venv .venv && . .venv/bin/activate
 pip install -r requirements-test.txt
-pytest -q                     # 171 tests, mocked OPNsense + CardDAV
+pytest -q                     # everything; the Docker tests skip themselves without an image
+
+# what CI runs, level by level
+pytest tests --ignore=tests/component --ignore=tests/integration --cov=app --cov-branch --cov-fail-under=100
+pytest tests/component
+docker build -t guest-wifi-portal:test . && CI_IMAGE=guest-wifi-portal:test pytest tests/integration
 ```
 
-CI runs the same tests on every pull request; see [GitHub, CI and automatic deploys](#github-ci-and-automatic-deploys).
+There are three levels, each a job in CI (see [GitHub, CI and automatic deploys](#github-ci-and-automatic-deploys)):
+
+| Level | Folder | What it checks |
+|---|---|---|
+| unit | `tests/` | each module against mocked OPNsense and CardDAV. **Must cover 100% of the lines and branches in `app/`**, or CI fails. |
+| component | `tests/component/` | whole guest lifecycles (sign-in, approval, presence, block and unblock, hand edits in OPNsense) through the guest pages, admin pages, API and workers together |
+| integration | `tests/integration/` | the Docker image: it starts, answers `/healthz` with the security headers, runs as uid 10001, ships its assets, refuses admin access from outside, and fails cleanly without OPNsense |
+
+New code needs unit tests that cover every line and branch. Code that can never run should be removed, not excluded from coverage.
 
 The tests cover phone and birthday matching (several contacts with one phone, mixed BDAY/no BDAY, mismatch never creating an approval, year-less BDAY), the one-phone rule, the approval state machine (20-second cooldown, reuse of pending requests, expiry, double and concurrent resolution), CardDAV ETag conflicts, the reconciler, presence, the rate limiter, trusted-proxy handling, the OPNsense client (exact request bodies, all three DHCP backends, alias mode) and full HTTP flows.
 
