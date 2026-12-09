@@ -20,7 +20,7 @@ from ..diagnostics import ERROR_ACTION, record_failure, set_step
 from ..events import audit
 from ..macs import normalize_mac
 from ..matching import Contact
-from ..models import ApprovalRequest, AuditLog, DecidedBy, Device, DeviceType, Event, Person
+from ..models import AccessLevel, ApprovalRequest, AuditLog, DecidedBy, Device, DeviceType, Event, Person
 from ..opnsense import OPNsenseError
 from ..security import client_ip, csrf_protect, current_admin, require_admin_network
 from ..templating import templates
@@ -277,7 +277,10 @@ async def partial(name: str, request: Request, admin: dict = Depends(require_adm
     elif name == "stats":
         ctx["s"] = status_view(session)
     elif name == "people":
-        ctx["people"] = people_view(session)
+        access = request.query_params.get("access", "")
+        level = AccessLevel(access) if access in {a.value for a in AccessLevel} else None
+        ctx["people"] = people_view(session, access_level=level)
+        ctx["access_filter"] = level.value if level else ""
     elif name == "devices":
         ctx["devices"] = session.exec(
             select(Device).order_by(col(Device.revoked), col(Device.online).desc(), col(Device.last_seen).desc())
@@ -434,6 +437,31 @@ async def unblock_device(
         "warn" if owner else "ok",
         "Device block removed. " + ("The owner is still blocked." if owner else "This device can sign in again."),
     )
+
+
+@router.post("/people/{uid}/access", dependencies=[Depends(csrf_protect)])
+async def set_access_level(
+    uid: str,
+    request: Request,
+    access_level: str = Form(...),
+    admin: dict = Depends(require_admin),
+    session: Session = Depends(get_session),
+):
+    try:
+        level = AccessLevel(access_level)
+    except ValueError:
+        return _flash("bad", "Unknown access level.", 400)
+    p = session.get(Person, uid)
+    if not p:
+        return _flash("bad", "Person not found.", 404)
+    try:
+        previous = _svc(request).devices.set_access_level(session, p, level, actor=admin["name"])
+    except Exception as exc:  # noqa: BLE001 - report any save failure with a reference
+        return _backend_failure(request, session, exc, "Couldn't change the access level.")
+    if previous is None:
+        return _flash("warn", f"{p.display_name} already has {level.value} access.")
+    note = " They stay blocked until you unblock them." if p.blocked else ""
+    return _flash("ok", f"{p.display_name} now has {level.value} access on all their devices.{note}")
 
 
 @router.post("/people/{uid}/unblock", dependencies=[Depends(csrf_protect)])

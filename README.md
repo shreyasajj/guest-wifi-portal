@@ -64,15 +64,16 @@ The Home Assistant integration lives in its own repo, [ha-guest-wifi-portal](htt
 4. [UniFi SSID setup](#unifi-ssid-setup)
 5. [Nextcloud app password](#nextcloud-app-password)
 6. [Reverse proxy and client identification](#reverse-proxy-and-client-identification)
-7. [Run the portal](#run-the-portal)
+7. [Traefik ForwardAuth: standard and elevated access](#traefik-forwardauth-standard-and-elevated-access)
+8. [Run the portal](#run-the-portal)
    - [GitHub, CI and automatic deploys](#github-ci-and-automatic-deploys)
-8. [Admin sign-in with Authelia](#admin-sign-in-with-authelia)
-9. [Home Assistant](#home-assistant)
-10. [MAC randomization: what to tell guests](#mac-randomization-what-to-tell-guests)
-11. [OPNsense API endpoints used](#opnsense-api-endpoints-used)
-12. [Portal API](#portal-api)
-13. [Security notes](#security-notes)
-14. [Development and tests](#development-and-tests)
+9. [Admin sign-in with Authelia](#admin-sign-in-with-authelia)
+10. [Home Assistant](#home-assistant)
+11. [MAC randomization: what to tell guests](#mac-randomization-what-to-tell-guests)
+12. [OPNsense API endpoints used](#opnsense-api-endpoints-used)
+13. [Portal API](#portal-api)
+14. [Security notes](#security-notes)
+15. [Development and tests](#development-and-tests)
 
 ---
 
@@ -310,6 +311,170 @@ Use two routers with a `Host()` rule each. Add an `ipAllowList` middleware (`192
 
 ---
 
+## Traefik ForwardAuth: standard and elevated access
+
+The portal can also decide which of your **websites** a guest device may open. Only clients from the networks in `FORWARD_AUTH_UNTRUSTED_NETWORKS` (your guest VLAN) are checked; everyone else passes. Traefik asks `GET /auth/verify` before every request to a protected router; the portal finds the device from its IP (ARP for IPv4, NDP for IPv6, guest interfaces only) and answers `200` (let it through) or `403` (Traefik shows the portal's answer to the guest).
+
+### Three kinds of access
+
+| | Who | What it gives |
+|---|---|---|
+| **Standard** | every signed-in person (the default) | sites behind the `guest-wifi-auth` middleware |
+| **Elevated** | people you pick in the dashboard | standard sites **and** sites behind `guest-wifi-elevated-auth` |
+| **Administrative** | you, through the admin sign-in, OIDC or LAN rules | the portal's `/admin`, OPNsense, Traefik and so on. **Elevated never grants this.** |
+
+Elevated access belongs to a **person**, not a device: all their registered devices have it, including ones they register later, and it is taken away from all of them together. A device with no owner is never more than standard.
+
+| Client | `required_access=standard` | `required_access=elevated` |
+|---|---|---|
+| Unknown or not signed in | 403 | 403 |
+| Registered, standard | 200 | 403 |
+| Registered, elevated | 200 | 200 |
+| Revoked device | 403 | 403 |
+| Blocked device (dashboard or blocked alias) | 403 | 403 |
+| Device of a blocked person (even if elevated) | 403 | 403 |
+| Client **outside** `FORWARD_AUTH_UNTRUSTED_NETWORKS` (LAN, internet, ...) | 200 | 200 |
+
+A registered guest without elevated access gets `403` with *"Your device is registered, but you do not have permission to access this service. Contact the network administrator if you need additional access."* and no link to the portal, since signing in again changes nothing. An unknown device gets a `403` that links to `PUBLIC_GUEST_URL` (a link, never a redirect, so there is no redirect loop and nothing to abuse as an open redirect). If OPNsense or the database can't be reached, the answer is `503`: access is denied, never assumed.
+
+### Granting and revoking elevated access
+
+**People** in the dashboard shows a **Standard** or **Elevated** badge per person (and on their devices under **Devices**). **Grant elevated** and **Revoke elevated** ask for confirmation first; the filter above the table shows only elevated (or only standard) people. Every change is in the audit log as `access_level_changed`, with the admin, the person, the old and the new level, and the time, and it is pushed as a `person_access_changed` event, so open dashboards refresh.
+
+Revoking elevated access leaves standard access in place. Blocking a person keeps their level on record but denies everything until you unblock them. If a person is removed (their last device was revoked or expired), they start at standard when they sign in again. Guests can't raise their own level: the sign-in forms and guest pages have no such field, and contact sync and reconciliation never change it.
+
+Over the API, `GET /api/people` and `GET /api/devices` include `access_level`; changing it (`PUT /api/people/{uid}/access`) needs a token from `API_ACCESS_ADMIN_TOKENS`. The Home Assistant tokens in `API_TOKENS` can read the level but get `403` on a change.
+
+### Changes apply on the next request
+
+The level, blocks and revocations are read from the database on **every** check, and nothing caches a decision. A grant or revoke works on the guest's next request: no new sign-in, reconnect, browser restart, or Traefik or portal restart. Only the IP → MAC neighbor table is reused, for `FORWARD_AUTH_NEIGHBOR_CACHE_SECONDS` (5 s by default), so a page with fifty assets costs one OPNsense call. If OPNsense can't be reached, checks from untrusted networks are denied (`503`) for the same window without asking again, so an outage doesn't stall every page load.
+
+Limits: ForwardAuth runs once per HTTP request. A WebSocket, a stream or a long download that was already allowed keeps going until it closes; a phone app holding a long-lived connection may keep working until it reconnects. If that matters, restart the service or have it end sessions on its own. Changing someone's level doesn't touch OPNsense, so their firewall states and internet access are unaffected. Blocks are different: they also clear firewall states (see [Internet blocking](#internet-blocking-when-guests-have-internet-before-sign-in)).
+
+### Traefik configuration
+
+The level comes **only** from the query string in the middleware's `address`. Traefik calls that URL as-is: the original request's path and query only arrive in `X-Forwarded-Uri`, which the portal ignores, as it ignores cookies, sessions and every other client header. A missing, repeated, misspelled or unknown parameter (`required_access=admin`, `required_acess=elevated`, `required_access=elevated&x=1`) is rejected with `400`. It never falls back to standard. No parameter at all (`/auth/verify`) means standard.
+
+The portal only answers checks that come from `TRUSTED_PROXIES` **with** an `X-Forwarded-For` header, and takes the right-most untrusted hop as the client, so a guest's own `X-Forwarded-For` entries are ignored. Set `trustForwardHeader: false`: Traefik then drops incoming `X-Forwarded-*` and sends only the address it sees. Keep the entrypoint's `forwardedHeaders.insecure` false and never list the guest network in `forwardedHeaders.trustedIPs`. `authRequestHeaders` limits what Traefik copies to the portal; the `X-Forwarded-*` headers are always added.
+
+File provider (`dynamic.yml`):
+
+```yaml
+http:
+  middlewares:
+    guest-wifi-auth:
+      forwardAuth:
+        address: "http://guest-wifi-portal:8080/auth/verify?required_access=standard"
+        trustForwardHeader: false
+        authRequestHeaders: ["User-Agent"]   # keep the guest's cookies and tokens away from the portal
+    guest-wifi-elevated-auth:
+      forwardAuth:
+        address: "http://guest-wifi-portal:8080/auth/verify?required_access=elevated"
+        trustForwardHeader: false
+        authRequestHeaders: ["User-Agent"]
+
+  routers:
+    cloud:
+      rule: "Host(`cloud.example.com`)"
+      entryPoints: ["websecure"]
+      middlewares: ["guest-wifi-auth"]
+      service: nextcloud
+      tls: {}
+    immich:
+      rule: "Host(`immich.example.com`)"
+      entryPoints: ["websecure"]
+      middlewares: ["guest-wifi-auth"]
+      service: immich
+      tls: {}
+    private:
+      rule: "Host(`private.example.com`)"
+      entryPoints: ["websecure"]
+      middlewares: ["guest-wifi-elevated-auth"]
+      service: private
+      tls: {}
+    media-admin:                            # elevated AND the app's own login
+      rule: "Host(`media-admin.example.com`)"
+      entryPoints: ["websecure"]
+      middlewares: ["guest-wifi-elevated-auth"]
+      service: media-admin
+      tls: {}
+    login:                                  # the guest portal itself: no guest ForwardAuth
+      rule: "Host(`login.example.com`)"
+      entryPoints: ["websecure"]
+      service: guest-wifi-portal
+      tls: {}
+
+  services:
+    guest-wifi-portal:
+      loadBalancer:
+        servers: [{url: "http://guest-wifi-portal:8080"}]
+    # nextcloud, immich, private and media-admin: your own services, defined the same way
+```
+
+Docker labels (on the protected container; the middlewares can be declared once on any container, e.g. the portal):
+
+```yaml
+services:
+  portal:
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.guest-login.rule=Host(`login.example.com`)"
+      - "traefik.http.routers.guest-login.entrypoints=websecure"
+      - "traefik.http.routers.guest-login.tls=true"
+      - "traefik.http.services.guest-wifi-portal.loadbalancer.server.port=8080"
+      - "traefik.http.middlewares.guest-wifi-auth.forwardauth.address=http://guest-wifi-portal:8080/auth/verify?required_access=standard"
+      - "traefik.http.middlewares.guest-wifi-auth.forwardauth.trustForwardHeader=false"
+      - "traefik.http.middlewares.guest-wifi-auth.forwardauth.authRequestHeaders=User-Agent"
+      - "traefik.http.middlewares.guest-wifi-elevated-auth.forwardauth.address=http://guest-wifi-portal:8080/auth/verify?required_access=elevated"
+      - "traefik.http.middlewares.guest-wifi-elevated-auth.forwardauth.trustForwardHeader=false"
+      - "traefik.http.middlewares.guest-wifi-elevated-auth.forwardauth.authRequestHeaders=User-Agent"
+  private-app:
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.private.rule=Host(`private.example.com`)"
+      - "traefik.http.routers.private.entrypoints=websecure"
+      - "traefik.http.routers.private.tls=true"
+      - "traefik.http.routers.private.middlewares=guest-wifi-elevated-auth@docker"
+```
+
+With the portal and Traefik on the same Docker network, `TRUSTED_PROXIES` must list the address Traefik connects **from** (its container IP or that network's subnet, e.g. `172.30.0.0/24`). Guests still need to reach Traefik on their real IP: OPNsense routes the guest VLAN to the proxy without NAT, so Traefik sees `10.0.20.x`. Administrative tools (`/admin`, OPNsense, the Traefik dashboard) stay behind `ipAllowList` for your LAN and their own logins, not behind these middlewares.
+
+### Don't leave a way around it
+
+A middleware only protects the router it is attached to. For every protected site:
+
+- **One router per hostname, with the middleware.** Don't add a second router (another host, a `HostRegexp`/wildcard, a `PathPrefix` catch-all, or a higher `priority`) that matches the same site without it. With the Docker provider, set `exposedByDefault=false`, so containers don't get automatic routers.
+- **Every entrypoint.** Attach the middleware on `web` as well, or redirect `web` to `websecure` at the entrypoint level.
+- **No published backend ports.** Remove `ports:` from protected containers and keep them on an internal Docker network. Otherwise `http://server:port` skips Traefik entirely, and with it ForwardAuth. Block guest access to those ports in OPNsense as well.
+- **Elevated is not a login.** It says "this device belongs to someone you picked", identified by MAC address. A MAC can be spoofed by someone on the guest Wi-Fi who learns an elevated device's address, and a phone lent to someone else carries its owner's access. Keep each application's own authentication on anything sensitive (`media-admin.example.com` above).
+
+### How this fits with the OPNsense rules
+
+Nothing changes in OPNsense for elevated access: no new alias, no new rule, no API writes when a level changes. Both levels use the existing aliases:
+
+```ini
+ACCESS_MODE=both
+OPNSENSE_ALIAS_NAME=GUEST_AUTH_MACS
+OPNSENSE_BLOCKED_ALIAS_NAME=GUEST_BLOCKED_MACS
+```
+
+OPNsense decides **network** access: who reaches the internet and the reverse proxy, and who is blocked. Traefik decides **website** access: which hostnames a device may open, standard or elevated. Unknown guests usually can reach Traefik (they need it for the sign-in page), so ForwardAuth is what keeps them out of every other site on that proxy.
+
+### Which clients are checked: `FORWARD_AUTH_UNTRUSTED_NETWORKS`
+
+List the networks whose clients must have a registered device (and elevated access on elevated sites). Every other client passes both middlewares without a check:
+
+```ini
+FORWARD_AUTH_UNTRUSTED_NETWORKS=10.0.20.0/24,2001:db8:20::/64
+```
+
+- **List every prefix the guest VLAN uses, IPv4 and IPv6.** A guest whose IPv6 address isn't listed reaches every protected site, elevated ones included. If the guest VLAN gets a delegated or changing IPv6 prefix, list the whole delegation, or turn IPv6 off on the guest VLAN.
+- **Everything not listed passes**, including **requests from the internet** when a protected host is reachable from outside. Then the middleware does nothing for those visitors, so the application's own login is what protects them.
+- **Empty (the default) checks every client**: LAN and internet clients need a registered guest device too. A missing setting therefore never opens everything.
+- Fail-safe rules still apply to everyone: a check must come from `TRUSTED_PROXIES` with `X-Forwarded-For`, a check about a proxy address itself is refused, and a client address that can't be read counts as untrusted.
+
+---
+
 ## Run the portal
 
 ```bash
@@ -525,7 +690,8 @@ Paths use snake_case, which is what OPNsense 25.7+ uses in its privilege pattern
 | POST | `/api/captiveportal/service/reconfigure` | apply zone changes |
 | GET | `/api/captiveportal/session/list/{zoneid}` | active sessions (reconciler, revoke) |
 | POST | `/api/captiveportal/session/disconnect/{zoneid}` | body `{"sessionId": "..."}`: kick a revoked device |
-| GET | `/api/diagnostics/interface/get_arp` | IP → MAC at sign-in; presence |
+| GET | `/api/diagnostics/interface/get_arp` | IP → MAC at sign-in and for ForwardAuth; presence |
+| GET | `/api/diagnostics/interface/get_ndp` | IPv6 → MAC for ForwardAuth; IPv6 addresses of blocked devices |
 | GET | `/api/kea/leases4/search` | Kea leases (presence) |
 | GET | `/api/dnsmasq/leases/search` | Dnsmasq leases (presence) |
 | GET | `/api/dhcpv4/leases/search_lease` | ISC leases (os-isc-dhcp plugin) |
@@ -554,9 +720,13 @@ Bearer-token auth (`API_TOKENS`), only from `ADMIN_ALLOWED_NETWORKS`.
 | POST | `/api/devices/{id-or-mac}/revoke` | remove current authorization; guest can sign in again |
 | POST | `/api/devices/{id-or-mac}/block`, `/api/devices/{id-or-mac}/unblock` | persistent device block / lift device-specific block |
 | POST | `/api/people/{uid}/block`, `/api/people/{uid}/unblock` | persistent person block / lift person block; `/revoke` remains an alias for `/block` |
+| GET | `/api/people?access_level=elevated`, `/api/people/{uid}/access` | access level of people (also in every person and device payload) |
+| PUT | `/api/people/{uid}/access` | body `{"access_level": "standard" \| "elevated"}`. Needs a token from `API_ACCESS_ADMIN_TOKENS` (`403` for `API_TOKENS`) |
 | GET | `/api/events` | Server-Sent Events. Send `Last-Event-ID` (or `?since=`) to replay missed events. |
 
-Event types: `approval_requested`, `approval_resolved`, `new_device`, `device_online`, `device_offline`, `device_updated`, `device_revoked`, `person_home`, `person_away`, `person_revoked`, `person_unblocked`, `person_removed`, `unidentified_device`.
+Event types: `approval_requested`, `approval_resolved`, `new_device`, `device_online`, `device_offline`, `device_updated`, `device_revoked`, `person_home`, `person_away`, `person_revoked`, `person_unblocked`, `person_removed`, `person_access_changed`, `unidentified_device`.
+
+Traefik only (from `TRUSTED_PROXIES`): `/auth/verify[?required_access=standard|elevated]`. See [Traefik ForwardAuth](#traefik-forwardauth-standard-and-elevated-access).
 
 Guest side (no auth): `/`, `/login`, `/waiting`, `/waiting/status`, `/device`, `/failed`, `/error`, `/captive-portal` (RFC 8908), `/healthz`.
 
@@ -568,6 +738,7 @@ Guest side (no auth): `/`, `/login`, `/waiting`, `/waiting/status`, `/device`, `
 - **No bypass through approval.** If any matching contact has a birthday, a wrong birthday is always rejected and never becomes an approval request.
 - **Approvals.** No caps and no lockout after a denial. A 20-second cooldown per MAC applies between requests (`APPROVAL_COOLDOWN_SECONDS`). A repeat submission while a request is pending reuses it, so you get one notification. The first decision wins: the state change is an atomic `UPDATE ... WHERE status='pending'`.
 - **Generic messages.** Guests never learn whether the phone or the birthday was wrong, or whether a person is blocked.
+- **Website access (ForwardAuth).** Decided per request from the database, never cached; a block or revocation always beats an elevated level. Elevated access is an admin-only setting, is not an admin role anywhere, and rests on MAC identification, so it is no substitute for an application's own login.
 - **Other protections:** CSRF tokens on every form and htmx request, a strict CSP (`script-src 'self'`), `X-Frame-Options: DENY`, and argon2 admin password hashes. Every attempt, decision, revocation, adoption and CardDAV write goes to the audit log. Entries that need a human check (for example a Home Assistant approval that matched several contacts) are flagged **review**.
 
 ---

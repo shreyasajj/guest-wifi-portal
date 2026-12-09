@@ -5,7 +5,7 @@
 {% for d in devices %}{% set p = people.get(d.person_uid) %}
 <tr>
   <td><b>{{ d.label }}</b><br><small style="color:var(--muted)">{{ d.type|capitalize }}{% if d.type == 'phone' and not d.revoked %} · tracked{% endif %}</small></td>
-  <td>{{ p.display_name if p else '—' }}</td>
+  <td>{{ p.display_name if p else '—' }}{% if p and p.access_level == 'elevated' %} <span class="pill warn" title="Inherited from the owner">Elevated</span>{% elif p %} <span class="pill off" title="Inherited from the owner">Standard</span>{% endif %}</td>
   <td class="mono">{{ d.mac }}{% if d.mac|is_private %} <span class="pill off" title="Locally administered (private/randomized) address">private</span>{% endif %}</td>
   <td class="mono">{{ d.current_ip or '—' }}</td>
   <td>{{ d.first_seen.strftime('%Y-%m-%d') }}</td>

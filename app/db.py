@@ -6,7 +6,7 @@ from contextlib import contextmanager
 from sqlalchemy import event, inspect, text
 from sqlmodel import Session, SQLModel, create_engine
 
-from . import models  # noqa: F401  (register tables)
+from . import models  # registers the tables; access levels for the migration
 
 _engine = None
 
@@ -26,10 +26,18 @@ def init_engine(url: str):
             cur.close()
 
     SQLModel.metadata.create_all(_engine)
-    with _engine.begin() as conn:  # Computer/Tablet were folded into Other
+    with _engine.begin() as conn:
         if "blocked" not in {column["name"] for column in inspect(conn).get_columns("device")}:
             conn.execute(text("ALTER TABLE device ADD COLUMN blocked BOOLEAN NOT NULL DEFAULT false"))
+        # Computer/Tablet were folded into Other
         conn.execute(text("UPDATE device SET type = 'other' WHERE type NOT IN ('phone', 'other')"))
+        # Person access levels: everyone who existed before starts at standard.
+        if "access_level" not in {column["name"] for column in inspect(conn).get_columns("person")}:
+            conn.execute(text("ALTER TABLE person ADD COLUMN access_level VARCHAR NOT NULL DEFAULT 'standard'"))
+        levels = ", ".join(f"'{level.value}'" for level in models.AccessLevel)
+        conn.execute(
+            text(f"UPDATE person SET access_level = 'standard' WHERE access_level IS NULL OR access_level NOT IN ({levels})")
+        )
     return _engine
 
 

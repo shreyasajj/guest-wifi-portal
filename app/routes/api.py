@@ -12,9 +12,9 @@ from ..db import get_session
 from ..devices import device_payload
 from ..diagnostics import record_failure
 from ..macs import normalize_mac
-from ..models import ApprovalRequest, AuditLog, DecidedBy, Device, Person, iso
+from ..models import AccessLevel, ApprovalRequest, AuditLog, DecidedBy, Device, Person, access_level_of, iso
 from ..opnsense import OPNsenseError
-from ..security import require_api_token
+from ..security import require_access_admin_token, require_api_token
 from ..views import approvals_view, devices_view, people_view, sse_stream, status_view, unidentified_view
 
 router = APIRouter(prefix="/api", dependencies=[Depends(require_api_token)])
@@ -22,6 +22,10 @@ router = APIRouter(prefix="/api", dependencies=[Depends(require_api_token)])
 
 def _svc(request: Request):
     return request.app.state.services
+
+
+class AccessBody(BaseModel):
+    access_level: AccessLevel
 
 
 class ApproveBody(BaseModel):
@@ -39,8 +43,37 @@ def status(session: Session = Depends(get_session)):
 
 
 @router.get("/people")
-def people(include_blocked: bool = False, session: Session = Depends(get_session)):
-    return people_view(session, include_blocked=include_blocked)
+def people(include_blocked: bool = False, access_level: AccessLevel | None = None, session: Session = Depends(get_session)):
+    return people_view(session, include_blocked=include_blocked, access_level=access_level)
+
+
+@router.get("/people/{uid}/access")
+def get_access_level(uid: str, session: Session = Depends(get_session)):
+    p = session.get(Person, uid)
+    if not p:
+        raise HTTPException(404, "person not found")
+    return {"person_uid": uid, "access_level": access_level_of(p.access_level).value, "blocked": p.blocked}
+
+
+@router.put("/people/{uid}/access")
+def set_access_level(
+    uid: str,
+    body: AccessBody,
+    request: Request,
+    actor: str = Depends(require_access_admin_token),
+    session: Session = Depends(get_session),
+):
+    p = session.get(Person, uid)
+    if not p:
+        raise HTTPException(404, "person not found")
+    previous = _svc(request).devices.set_access_level(session, p, body.access_level, actor=actor)
+    return {
+        "person_uid": uid,
+        "access_level": body.access_level.value,
+        "previous_access_level": (previous or body.access_level).value,
+        "changed": previous is not None,
+        "blocked": p.blocked,
+    }
 
 
 @router.get("/devices")
