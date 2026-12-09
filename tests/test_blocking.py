@@ -7,12 +7,13 @@ import warnings
 import pytest
 from sqlmodel import Session, select
 
+from app.blocksync import apply_hand_edits
 from app.db import init_engine
 from app.devices import DeviceBlocked
 from app.macs import normalize_mac
 from app.matching import Contact
 from app.models import AliasSnapshot, AuditLog, Device, DeviceType, Person, UnidentifiedDevice
-from app.opnsense import OPNsenseClient, OPNsenseError
+from app.opnsense import AccessController, OPNsenseClient, OPNsenseError
 from app.services import build_services
 from app.views import devices_view, people_view, status_view
 from app.workers import Sighting, apply_presence, run_reconcile
@@ -595,3 +596,42 @@ async def test_failing_restore_is_reported_once(alias_mode, session, opn, monkey
     opn.blocked_alias = []  # a new wipe after a successful restore is reported again
     await run_reconcile(alias_mode)
     assert len(audits(session, "block_alias_restored")) == 2
+
+
+async def test_hand_block_of_a_mac_already_listed_as_unidentified(alias_mode, session, opn):
+    opn.alias = [X]  # allowed by hand first: listed as unidentified from the alias
+    await run_reconcile(alias_mode)
+    assert session.get(UnidentifiedDevice, X).sources == "alias"
+    opn.blocked_alias = [X]
+    await run_reconcile(alias_mode)
+    session.expire_all()
+    assert session.get(UnidentifiedDevice, X).sources == "blocked"  # the block removed it from the allowed alias
+    assert opn.alias == [] and opn.blocked_alias == [X]
+
+
+async def test_hand_unblock_keeps_an_unknown_mac_seen_elsewhere(alias_mode, session, opn):
+    await hand_block_unknown(alias_mode, opn)
+    row = session.get(UnidentifiedDevice, X)
+    row.sources = "alias,blocked"
+    session.add(row)
+    session.commit()
+    opn.blocked_alias = []
+    plan = await apply_hand_edits(alias_mode, session)
+    assert plan.removed_unknown == {X}
+    session.expire_all()
+    assert session.get(UnidentifiedDevice, X).sources == "alias"
+
+
+async def test_access_controller_without_a_snapshot_store(opn):
+    access = AccessController(
+        OPNsenseClient("https://opn.test", "k", "s", transport=opn.transport()),
+        use_zone=True,
+        use_alias=False,
+        blocked_client=OPNsenseClient("https://opn.test", "k", "s", alias_name="GUEST_BLOCKED_MACS", transport=opn.transport()),
+    )
+    await access.block(A)
+    assert opn.blocked_alias == [A]
+    await access.unblock(A)
+    assert opn.blocked_alias == []
+    assert await access.sync_blocks({B}) == {B} and opn.blocked_alias == [B]
+    assert await access.read_blocked_alias() == ({B}, None)

@@ -141,11 +141,11 @@ async def apply_hand_edits(services, session: Session) -> BlockSyncPlan | None:
             actor=OPNSENSE_ACTOR,
             detail={"macs": sorted(reapplied), "reason": "the owner is blocked; unblock the person instead"},
         )
+    # A wipe is only detected against a snapshot, so the snapshot store exists here.
     store = services.access.block_snapshot
     wiped = frozenset((snapshot or set()) - alias)
-    if plan.wipe and (store is None or store.reported_wipe != wiped):
-        if store is not None:
-            store.reported_wipe = wiped  # until the restore is written, the same wipe is not reported again
+    if plan.wipe and store.reported_wipe != wiped:
+        store.reported_wipe = wiped  # until the restore is written, the same wipe is not reported again
         audit(
             session,
             "block_alias_restored",
