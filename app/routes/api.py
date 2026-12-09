@@ -7,7 +7,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from sqlmodel import Session, col, select
 
-from ..approvals import AlreadyResolved, ContactChoiceRequired, NotFound, request_payload
+from ..approvals import AlreadyResolved, NotFound, request_payload
 from ..db import get_session
 from ..devices import device_payload
 from ..diagnostics import record_failure
@@ -71,6 +71,8 @@ def snapshot(session: Session = Depends(get_session)):
 
 
 async def _resolve(request, session, req_id, decision, actor, contact_uid=None):
+    # API tokens decide as Home Assistant, which never has to pick a contact: with several matches the
+    # birthday goes to the first one and the audit log flags it for review.
     try:
         res = await _svc(request).approvals.resolve(
             session, req_id, decision, by=_decided_by(actor), contact_uid=contact_uid, actor=actor
@@ -80,8 +82,6 @@ async def _resolve(request, session, req_id, decision, actor, contact_uid=None):
     except AlreadyResolved:
         session.expire_all()
         raise HTTPException(409, f"already {session.get(ApprovalRequest, req_id).status}")
-    except ContactChoiceRequired:
-        raise HTTPException(422, "several contacts matched; pass contact_uid")
     except ValueError:
         raise HTTPException(422, "invalid decision or contact_uid for this request")
     return {**request_payload(res.request), "birthday_saved": res.birthday_saved, "error": res.error, "note": res.note}
