@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import sqlite3
 
 import pytest
@@ -246,10 +247,11 @@ async def test_insufficient_access_is_403_with_message_and_no_portal_link(traefi
     services.settings.public_guest_url = "https://wifi.home.example"
     await register(services, session)
     r = traefik.get(ELEVATED, headers={"X-Forwarded-For": GUEST_IP})
-    assert r.status_code == 403 and "do not have permission" in r.text and "wifi.home.example" not in r.text
+    assert r.status_code == 403 and "do not have permission" in r.text and "<a href" not in r.text
     assert "location" not in r.headers
     r = traefik.get(ELEVATED, headers={"X-Forwarded-For": "10.0.20.200"})
-    assert r.status_code == 403 and "registered devices" in r.text and "https://wifi.home.example/" in r.text
+    assert r.status_code == 403 and "registered devices" in r.text
+    assert re.findall(r'<a href="([^"]*)">', r.text) == ["https://wifi.home.example/"]
     assert "location" not in r.headers  # a link, never a redirect
 
 
