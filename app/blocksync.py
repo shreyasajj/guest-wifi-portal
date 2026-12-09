@@ -50,12 +50,15 @@ def plan_block_sync(
     known: set[str],
 ) -> BlockSyncPlan:
     plan = BlockSyncPlan()
-    if snapshot is None:  # first sync after an upgrade: the DB wins
-        return plan
     blocked = device_blocked | person_blocked | unidentified_blocked
-    added = alias - snapshot - blocked
+    # First sync after an upgrade (no snapshot): keep what was added by hand, but unblock nothing. Dropping
+    # the additions would leave a MAC moved by hand out of both aliases, and the allowed-alias sync would
+    # then delete its device from the portal.
+    added = alias - (snapshot or set()) - blocked
     plan.added_known = added & known
     plan.added_unknown = added - known
+    if snapshot is None:
+        return plan
     # Only MACs still blocked in the DB count; the portal's own unblocks have already left the snapshot.
     removed = (snapshot - alias) & blocked
     if is_wipe(removed, snapshot):

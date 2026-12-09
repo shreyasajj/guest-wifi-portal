@@ -27,7 +27,8 @@ successful sync (stored in the DB):
 - Wipe guard: when at least 2 MACs and more than half of the snapshot are gone at once, while the
   DB has blocks (a single hand removal that empties the alias is an unblock, not a wipe), treat it as an accident: restore the DB's set and audit a
   `block_alias_restored` warning (needs_review).
-- No snapshot yet (first run after upgrade): DB wins, as today, then the snapshot is saved.
+- No snapshot yet (first run after upgrade): hand additions are applied (a MAC moved by hand from the
+  allowed alias would otherwise be deleted), nothing is unblocked, then the snapshot is saved.
 
 Non-goals: no change to the allowed alias (already two-way), the zone, or the guest flow.
 

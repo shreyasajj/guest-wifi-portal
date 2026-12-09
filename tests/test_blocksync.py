@@ -16,16 +16,10 @@ def plan(alias, snapshot, device_blocked=(), person_blocked=(), unidentified_blo
     )
 
 
-def test_first_run_without_snapshot_changes_nothing():
-    p = plan({X}, None, device_blocked={A})
-    assert (p.added_known, p.added_unknown, p.removed_direct, p.removed_person, p.removed_unknown, p.wipe) == (
-        set(),
-        set(),
-        set(),
-        set(),
-        set(),
-        False,
-    )
+def test_first_run_without_snapshot_keeps_hand_additions_and_unblocks_nothing():
+    p = plan({X, B}, None, device_blocked={A}, known={B})
+    assert (p.added_known, p.added_unknown) == ({B}, {X})
+    assert (p.removed_direct, p.removed_person, p.removed_unknown, p.wipe) == (set(), set(), set(), False)
 
 
 def test_hand_added_known_and_unknown():
