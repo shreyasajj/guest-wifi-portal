@@ -6,7 +6,7 @@
 </section>
 <div id="stats" hx-get="/admin/partials/stats" hx-trigger="load, refresh from:body, sse:person_home, sse:person_away, sse:device_online, sse:device_offline, sse:new_device, sse:device_revoked, sse:unidentified_device, sse:approval_requested, sse:approval_resolved"></div>
 <section class="panel">
-  <div class="panel-h"><h2>Recent errors</h2><span class="sub">Refreshes every 15 seconds</span><a class="actions" href="/admin/errors">View all errors</a></div>
+  <div class="panel-h"><h2>Errors</h2><span class="sub">Refreshes every 15 seconds</span><a class="actions" href="/admin/errors">View all errors</a></div>
   <div hx-get="/admin/partials/errors" hx-trigger="every 15s, refresh from:body">{% include "admin/_errors.html" %}</div>
 </section>
 <section class="panel">

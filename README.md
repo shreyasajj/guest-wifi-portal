@@ -753,7 +753,18 @@ Guest side (no auth): `/`, `/login`, `/waiting`, `/waiting/status`, `/device`, `
 
 Operational failures show guests a dedicated error page with a **Try again** button and an error reference. Guests never see backend exceptions. Incorrect sign-in details and rate limits keep their normal messages, and a backend outage does not count as a wrong phone/birthday attempt.
 
-In the admin UI, open **Errors** (`/admin/errors`) and search for the guest's reference. Each entry shows the time, operation, failed step, backend request when available, and error reason. For example, a failure can identify **Grant network access in OPNsense** and the exact OPNsense API request that failed. More details show the exception type, route, and client IP. The overview displays the five latest errors and refreshes every 15 seconds.
+In the admin UI, open **Errors** (`/admin/errors`) and search for the guest's reference. Each entry shows the time, operation, failed step, backend request when available, and error reason. For example, a failure can identify **Grant network access in OPNsense** and the exact OPNsense API request that failed. More details show the exception type, route, and client IP.
+
+Every error is sorted by how much it needs you:
+
+| State | Meaning | What to do |
+| --- | --- | --- |
+| **Needs attention now** | A background worker (presence, reconciler, approval expiry, housekeeping) failed and hasn't succeeded since. | Something is still broken. Fix the cause. The worker retries on its own, and the error moves to **Fixed itself** after its next successful run. |
+| **Review later** | A guest, admin or API request failed once. Nothing retries it. | Look at it when you have time, then press **Mark reviewed**. |
+| **Fixed itself** | The worker that failed succeeded again. The entry shows how long that took. | Nothing, unless the same error keeps coming back. |
+| **Reviewed** | You marked it reviewed. | Nothing. |
+
+Errors while OPNsense is starting or rebooting are the typical **Fixed itself** case. The API briefly answers `404 Not Found` or refuses the connection, and the next presence poll succeeds. A step the worker tolerates, such as the DHCP leases, only counts as fixed once that step itself succeeds. The dashboard shows the counts, plus the newest errors that need attention now or a review later. It refreshes every 15 seconds. The **Errors** page filters by state.
 
 Errors also cover background workers, admin device actions, API revocations, and failures saving an approved birthday to Nextcloud. A recoverable fallback (such as using a stored contact while Nextcloud is unavailable) is recorded without interrupting the guest. Error records use the existing database audit log and appear under **Needs review**, so no database migration is needed. Configured secrets are redacted, SQL parameters are excluded, and exception messages stay out of container logs.
 

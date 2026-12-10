@@ -38,7 +38,7 @@ from typing import Any
 
 import httpx
 
-from .diagnostics import set_backend
+from .diagnostics import describe_http_error, set_backend
 from .macs import normalize_mac
 
 log = logging.getLogger(__name__)
@@ -189,7 +189,7 @@ class OPNsenseClient:
         try:
             return await self._http.request(method, path.lstrip("/"), **kw)
         except httpx.HTTPError as exc:
-            raise OPNsenseError(f"{method} {path}: {exc}") from exc
+            raise OPNsenseError(f"{method} {path}: {describe_http_error(exc)}") from exc
 
     async def _request(self, method: str, path: str, **kw) -> Any:
         resp = await self._send(method, path, **kw)

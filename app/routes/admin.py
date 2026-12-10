@@ -16,11 +16,11 @@ from ..approvals import AlreadyResolved, ContactChoiceRequired, NotFound
 from ..carddav import CardDAVError
 from ..db import get_session
 from ..devices import DeviceBlocked, PersonBlocked, blocked_owner
-from ..diagnostics import ERROR_ACTION, record_failure, set_step
+from ..diagnostics import ERROR_ACTION, ErrorState, record_failure, set_step, state_filter
 from ..events import audit
 from ..macs import normalize_mac
 from ..matching import Contact
-from ..models import AccessLevel, ApprovalRequest, AuditLog, DecidedBy, Device, DeviceType, Event, Person
+from ..models import AccessLevel, ApprovalRequest, AuditLog, DecidedBy, Device, DeviceType, Event, Person, utcnow
 from ..opnsense import OPNsenseError
 from ..security import client_ip, csrf_protect, current_admin, require_admin_network
 from ..templating import templates
@@ -180,10 +180,7 @@ async def logout(request: Request):
 @router.get("")
 async def dashboard(request: Request, admin: dict = Depends(require_admin), session: Session = Depends(get_session)):
     set_step("Read recent error diagnostics")
-    errors = session.exec(
-        select(AuditLog).where(AuditLog.action == ERROR_ACTION).order_by(col(AuditLog.id).desc()).limit(5)
-    ).all()
-    return _page(request, "admin/dashboard.html", admin, "dashboard", errors=errors)
+    return _page(request, "admin/dashboard.html", admin, "dashboard", **_error_summary(session))
 
 
 @router.get("/people")
@@ -228,11 +225,31 @@ async def audit_page(
     )
 
 
+def _error_counts(session: Session) -> dict[str, int]:
+    return {
+        state: session.exec(
+            select(func.count()).select_from(AuditLog).where(AuditLog.action == ERROR_ACTION, state_filter(state))
+        ).one()
+        for state in ErrorState.ALL
+    }
+
+
+def _error_summary(session: Session, per_state: int = 5) -> dict:
+    """The dashboard's errors: what needs attention now and what can wait, newest first."""
+
+    def newest(state: str) -> list[AuditLog]:
+        query = select(AuditLog).where(AuditLog.action == ERROR_ACTION, state_filter(state))
+        return list(session.exec(query.order_by(col(AuditLog.id).desc()).limit(per_state)).all())
+
+    return {"counts": _error_counts(session), "now": newest(ErrorState.NOW), "later": newest(ErrorState.LATER)}
+
+
 @router.get("/errors")
 async def errors_page(
     request: Request,
     page: int = Query(1, ge=1),
     ref: str = "",
+    state: str = "",
     admin: dict = Depends(require_admin),
     session: Session = Depends(get_session),
 ):
@@ -240,6 +257,9 @@ async def errors_page(
     query = select(AuditLog).where(AuditLog.action == ERROR_ACTION)
     if ref:
         query = query.where(AuditLog.target == ref.strip().upper())
+    state = state if state in ErrorState.ALL else ""
+    if state:
+        query = query.where(state_filter(state))
     total = session.exec(select(func.count()).select_from(query.subquery())).one()
     errors = session.exec(query.order_by(col(AuditLog.id).desc()).offset((page - 1) * 50).limit(50)).all()
     return _page(
@@ -252,7 +272,25 @@ async def errors_page(
         page=page,
         pages=max(1, -(-total // 50)),
         ref=ref,
+        state=state,
+        counts=_error_counts(session),
     )
+
+
+@router.post("/errors/{ref}/review", dependencies=[Depends(csrf_protect)])
+async def review_error(ref: str, request: Request, admin: dict = Depends(require_admin), session: Session = Depends(get_session)):
+    row = session.exec(select(AuditLog).where(AuditLog.action == ERROR_ACTION, AuditLog.target == ref.upper())).first()
+    if not row:
+        return _flash("bad", "Error not found.", 404)
+    if row.resolved_at is not None:
+        return _flash("warn", f"Error {row.target} no longer needs attention.")
+    try:
+        row.resolved_at, row.resolved_by = utcnow(), admin["name"]
+        session.add(row)
+        session.commit()
+    except Exception as exc:  # noqa: BLE001 - report any save failure with a reference
+        return _backend_failure(request, session, exc, "Couldn't mark the error reviewed.")
+    return _flash("ok", f"Error {row.target} marked reviewed.")
 
 
 # -------------------------------------------------------------- partials
@@ -292,9 +330,7 @@ async def partial(name: str, request: Request, admin: dict = Depends(require_adm
     elif name == "feed":
         ctx["events"] = [e.as_dict() for e in session.exec(select(Event).order_by(col(Event.id).desc()).limit(25)).all()]
     elif name == "errors":
-        ctx["errors"] = session.exec(
-            select(AuditLog).where(AuditLog.action == ERROR_ACTION).order_by(col(AuditLog.id).desc()).limit(5)
-        ).all()
+        ctx.update(_error_summary(session))
     else:
         raise HTTPException(404)
     return templates.TemplateResponse(request, f"admin/_{name}.html", ctx)

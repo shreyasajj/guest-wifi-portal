@@ -11,13 +11,20 @@
     <button class="chip primary" type="submit">Find error</button>
     <a href="/admin/errors">Show all</a>
   </form>
-  {% include "admin/_errors.html" %}
+  <nav class="error-summary" aria-label="Filter errors">
+    {% for key, label in [('', 'All'), ('now', 'Needs attention now'), ('later', 'Review later'), ('fixed', 'Fixed itself'), ('reviewed', 'Reviewed')] %}
+    <a href="/admin/errors?state={{ key }}" class="pill {{ 'bad' if key == 'now' and counts.now else 'warn' if key == 'later' and counts.later else 'off' }}"{% if state == key %} aria-current="page"{% endif %}>{{ label }}{% if key %} · {{ counts[key] }}{% endif %}</a>
+    {% endfor %}
+  </nav>
+  {% if not errors %}<div class="empty">No errors recorded.</div>{% else %}
+  <div class="error-list">{% for error in errors %}{% include "admin/_error_entry.html" %}{% endfor %}</div>
+  {% endif %}
   {% if pages > 1 %}
   <div class="panel-h">
     <span class="sub">Page {{ page }} of {{ pages }}</span>
     <div class="actions">
-      {% if page > 1 %}<a href="?page={{ page - 1 }}&ref={{ ref|urlencode }}">Newer</a>{% endif %}
-      {% if page < pages %}<a href="?page={{ page + 1 }}&ref={{ ref|urlencode }}">Older</a>{% endif %}
+      {% if page > 1 %}<a href="?page={{ page - 1 }}&ref={{ ref|urlencode }}&state={{ state }}">Newer</a>{% endif %}
+      {% if page < pages %}<a href="?page={{ page + 1 }}&ref={{ ref|urlencode }}&state={{ state }}">Older</a>{% endif %}
     </div>
   </div>
   {% endif %}

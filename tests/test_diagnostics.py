@@ -253,11 +253,11 @@ def test_errors_filter_and_paginate_without_other_audit_entries(admin_client, se
     session.add(AuditLog(action="other_activity", target="not-an-error"))
     session.commit()
     first = admin_client.get("/admin/errors")
-    assert first.text.count('class="error-entry"') == 50 and "Page 1 of 2" in first.text
+    assert first.text.count('class="error-entry ') == 50 and "Page 1 of 2" in first.text
     second = admin_client.get("/admin/errors?page=2")
-    assert second.text.count('class="error-entry"') == 1 and "Page 2 of 2" in second.text
+    assert second.text.count('class="error-entry ') == 1 and "Page 2 of 2" in second.text
     filtered = admin_client.get("/admin/errors?ref=00000000001a")
-    assert filtered.text.count('class="error-entry"') == 1 and "00000000001A" in filtered.text
+    assert filtered.text.count('class="error-entry ') == 1 and "00000000001A" in filtered.text
     assert "not-an-error" not in first.text
     assert admin_client.get("/admin/errors?page=0").status_code == 422
 

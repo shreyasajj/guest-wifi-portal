@@ -157,6 +157,10 @@ class AuditLog(SQLModel, table=True):
     target: str | None = None
     detail_json: str = "{}"
     needs_review: bool = False
+    # Error diagnostics: when an error stopped needing attention, and why: RECOVERED when the
+    # background worker that failed later succeeded, else the admin who marked it reviewed.
+    resolved_at: datetime | None = None
+    resolved_by: str | None = None
 
     @property
     def detail(self) -> dict:

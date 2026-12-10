@@ -7,20 +7,62 @@ import re
 import uuid
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from datetime import datetime
 
+import httpx
 from fastapi import Request
 from fastapi.responses import JSONResponse
+from sqlalchemy import func, update
 from sqlalchemy.exc import SQLAlchemyError
 
 from .config import Settings
 from .db import session_scope
 from .events import audit
+from .models import AuditLog, utcnow
 from .security import client_ip
 from .templating import templates
 
 log = logging.getLogger(__name__)
 ERROR_ACTION = "portal_error"
+# Background workers run again on their own, so their errors can fix themselves.
+WORKER_PREFIX = "Background worker: "
+RECOVERED = "recovered"
+
+
+class ErrorState:
+    """How much an error needs the admin, most urgent first."""
+
+    NOW = "now"  # a background worker failed and has not succeeded since: still broken
+    LATER = "later"  # a request failed once; nothing retries it, so it waits for a look
+    FIXED = "fixed"  # the worker that failed succeeded later: it fixed itself
+    REVIEWED = "reviewed"  # an admin marked it reviewed
+
+    ALL = (NOW, LATER, FIXED, REVIEWED)
+
+
+def error_state(row: AuditLog) -> str:
+    if row.resolved_at is not None:
+        return ErrorState.FIXED if row.resolved_by == RECOVERED else ErrorState.REVIEWED
+    return ErrorState.NOW if row.detail.get("operation", "").startswith(WORKER_PREFIX) else ErrorState.LATER
+
+
+templates.env.filters["error_state"] = error_state
+
+
+def _operation():
+    return func.json_extract(AuditLog.detail_json, "$.operation")
+
+
+def state_filter(state: str):
+    """The SQL condition for errors in state."""
+    worker = _operation().startswith(WORKER_PREFIX, autoescape=True)
+    return {
+        ErrorState.NOW: AuditLog.resolved_at.is_(None) & worker,
+        ErrorState.LATER: AuditLog.resolved_at.is_(None) & ~worker,
+        ErrorState.FIXED: AuditLog.resolved_at.is_not(None) & (AuditLog.resolved_by == RECOVERED),
+        ErrorState.REVIEWED: AuditLog.resolved_at.is_not(None) & (AuditLog.resolved_by != RECOVERED),
+    }[state]
 
 
 @dataclass
@@ -30,6 +72,7 @@ class DiagnosticContext:
     backend: str = ""
     request: Request | None = None
     settings: Settings | None = None
+    failed_steps: set[str] = field(default_factory=set)
 
 
 _context: ContextVar[DiagnosticContext | None] = ContextVar("diagnostic_context", default=None)
@@ -54,6 +97,20 @@ def set_step(name: str) -> None:
 def set_backend(name: str) -> None:
     if context := _context.get():
         context.backend = name
+
+
+def describe_http_error(exc: httpx.HTTPError) -> str:
+    """The error's message, or what happened when it has none (connection errors often don't)."""
+    if message := str(exc).strip():
+        return message
+    for kind, description in (
+        (httpx.TimeoutException, "timed out"),
+        (httpx.ConnectError, "could not connect"),
+        (httpx.RemoteProtocolError, "the server closed the connection"),
+    ):
+        if isinstance(exc, kind):
+            return f"{description} ({type(exc).__name__})"
+    return type(exc).__name__
 
 
 def _safe_error(exc: Exception, settings=None) -> str:
@@ -112,6 +169,8 @@ def record_failure(
         "error_type": type(exc).__name__,
         "error": _safe_error(exc, settings),
     }
+    if context and not operation:
+        context.failed_steps.add(detail["step"])
     actor = "system"
     if request:
         route = request.scope.get("route")
@@ -125,6 +184,23 @@ def record_failure(
     else:
         log.error("Portal error reference=%s type=%s", reference, type(exc).__name__)
     return reference
+
+
+def resolve_recovered(context: DiagnosticContext, now: datetime | None = None) -> int:
+    """After a background run succeeded, mark its operation's earlier errors as fixed by themselves.
+
+    A step that failed during this run (and was tolerated, like the DHCP leases) stays open."""
+    conditions = [
+        AuditLog.action == ERROR_ACTION,
+        AuditLog.resolved_at.is_(None),
+        _operation() == context.operation,
+    ]
+    if context.failed_steps:
+        conditions.append(func.json_extract(AuditLog.detail_json, "$.step").not_in(sorted(context.failed_steps)))
+    with session_scope() as session:
+        result = session.execute(update(AuditLog).where(*conditions).values(resolved_at=now or utcnow(), resolved_by=RECOVERED))
+        session.commit()
+        return result.rowcount
 
 
 def error_page(request: Request, reference: str | None, *, status: int = 503, message: str | None = None):

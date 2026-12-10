@@ -29,6 +29,11 @@ def init_engine(url: str):
     with _engine.begin() as conn:
         if "blocked" not in {column["name"] for column in inspect(conn).get_columns("device")}:
             conn.execute(text("ALTER TABLE device ADD COLUMN blocked BOOLEAN NOT NULL DEFAULT false"))
+        audit_columns = {column["name"] for column in inspect(conn).get_columns("auditlog")}
+        if "resolved_at" not in audit_columns:
+            conn.execute(text("ALTER TABLE auditlog ADD COLUMN resolved_at DATETIME"))
+        if "resolved_by" not in audit_columns:
+            conn.execute(text("ALTER TABLE auditlog ADD COLUMN resolved_by VARCHAR"))
         # Computer/Tablet were folded into Other
         conn.execute(text("UPDATE device SET type = 'other' WHERE type NOT IN ('phone', 'other')"))
         # Person access levels: everyone who existed before starts at standard.

@@ -164,6 +164,11 @@ details summary{cursor:pointer}
 .error-heading time{font-size:.8rem;color:var(--muted)}
 .error-details{display:grid;grid-template-columns:130px minmax(0,1fr);gap:6px 12px;font-size:.88rem;margin:12px 0}
 .error-details dt{color:var(--muted)}.error-details dd{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}
+.error-summary{display:flex;flex-wrap:wrap;gap:8px;padding:14px 14px 0}.error-summary a{text-decoration:none}
+.error-summary a[aria-current="page"]{outline:2px solid currentColor;outline-offset:1px}
+.error-group{margin:4px 0 0;font-size:.8rem;text-transform:uppercase;letter-spacing:.06em;color:var(--muted)}
+.error-title{display:inline-flex;align-items:center;gap:10px;flex-wrap:wrap}.error-actions{margin-top:10px}
+.error-entry.error-fixed,.error-entry.error-reviewed{opacity:.75}
 .error-entry summary{font-size:.85rem;color:var(--muted)}
 .error-search{display:grid;grid-template-columns:auto minmax(0,1fr) auto auto;gap:10px;padding:14px 16px;border-bottom:1px solid var(--line);font-size:.85rem}
 .error-search input{min-width:0;width:100%}
