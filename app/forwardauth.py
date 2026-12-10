@@ -115,6 +115,8 @@ class Decision:
     registered: bool
     reason: str
     level: AccessLevel | None = None
+    # the owner's display name, on an allowed decision for a device that has an owner
+    name: str | None = None
 
 
 def decide(session: Session, mac: str | None, required: AccessLevel) -> Decision:
@@ -135,4 +137,4 @@ def decide(session: Session, mac: str | None, required: AccessLevel) -> Decision
     level = access_level_of(person.access_level) if person else AccessLevel.standard
     if not level.satisfies(required):
         return Decision(False, True, "insufficient_access", level)
-    return Decision(True, True, "ok", level)
+    return Decision(True, True, "ok", level, person.display_name if person else None)

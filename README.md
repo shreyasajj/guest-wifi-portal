@@ -351,6 +351,12 @@ The level, blocks and revocations are read from the database on **every** check,
 
 Limits: ForwardAuth runs once per HTTP request. A WebSocket, a stream or a long download that was already allowed keeps going until it closes; a phone app holding a long-lived connection may keep working until it reconnects. If that matters, restart the service or have it end sessions on its own. Changing someone's level doesn't touch OPNsense, so their firewall states and internet access are unaffected. Blocks are different: they also clear firewall states (see [Internet blocking](#internet-blocking-when-guests-have-internet-before-sign-in)).
 
+### The person's name (`X-Guest-Name`)
+
+A `200` for a registered device that has an owner also carries `X-Guest-Name`: the owner's display name (as it comes from your address book), whitespace collapsed, at most 100 characters, percent-encoded UTF-8 (`Zo%C3%AB%20Chen`). It is never sent on a `403`, a `400` or a `503`, for a device without an owner, or for clients outside `FORWARD_AUTH_UNTRUSTED_NETWORKS` (no device was looked up there). It is read from the database on every check like the level, so a revoked or blocked device stops getting it at once.
+
+The name is display text for a trusted caller (an app that asks `/auth/verify` the way Traefik does, from `TRUSTED_PROXIES`, to greet the guest by name). It grants nothing. Traefik passes it to a protected site only if you list it in the middleware's `authResponseHeaders`; leave it out unless that site should see who the visitor is. The device's own nickname and DHCP host name are not sent: the guest or the device chooses those.
+
 ### Traefik configuration
 
 The level comes **only** from the query string in the middleware's `address`. Traefik calls that URL as-is: the original request's path and query only arrive in `X-Forwarded-Uri`, which the portal ignores, as it ignores cookies, sessions and every other client header. A missing, repeated, misspelled or unknown parameter (`required_access=admin`, `required_acess=elevated`, `required_access=elevated&x=1`) is rejected with `400`. It never falls back to standard. No parameter at all (`/auth/verify`) means standard.
