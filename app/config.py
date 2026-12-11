@@ -5,6 +5,7 @@ from __future__ import annotations
 import ipaddress
 from functools import lru_cache
 from typing import Literal
+from urllib.parse import urlsplit
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -17,12 +18,38 @@ def _networks(value: str) -> list[ipaddress.IPv4Network | ipaddress.IPv6Network]
     return [ipaddress.ip_network(p, strict=False) for p in _split(value)]
 
 
+DEFAULT_SECRET_KEY = "change-me"
+
+
+def _origin(value: str, rp_id: str, *, allow_http_localhost: bool) -> tuple[str, str | None]:
+    """Normalize one WebAuthn origin. Returns (origin, problem); a problem means the entry is ignored.
+    An origin is scheme://host[:port] and nothing else, https only; http://localhost[:port] is allowed
+    only in development (SESSION_COOKIE_SECURE=false). Its host must be the RP id or under it."""
+    try:
+        parts = urlsplit(value.strip())
+        host = (parts.hostname or "").lower()
+        port = parts.port
+    except ValueError:
+        return "", "not a valid origin"
+    if parts.username or parts.password or parts.path or parts.query or parts.fragment or not host:
+        return "", "an origin is scheme://host[:port] with nothing else"
+    scheme = parts.scheme.lower()
+    if scheme == "http" and host == "localhost":
+        if not allow_http_localhost:
+            return "", "http://localhost is allowed only with SESSION_COOKIE_SECURE=false"
+    elif scheme != "https":
+        return "", "not https://"
+    if not rp_id or (host != rp_id and not host.endswith("." + rp_id)):
+        return "", f"host is not the RP id {rp_id!r} or under it"
+    return f"{scheme}://{host}" + (f":{port}" if port is not None else ""), None
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
     # --- general ---
     site_name: str = "HomeNet"
-    secret_key: str = "change-me"
+    secret_key: str = DEFAULT_SECRET_KEY
     database_url: str = "sqlite:////data/portal.db"
     public_admin_url: str = ""  # e.g. https://wifi-admin.home.example (used for the OIDC redirect URI)
     public_guest_url: str = ""  # e.g. https://wifi.home.example (used by the RFC 8908 captive portal API)
@@ -109,6 +136,26 @@ class Settings(BaseSettings):
     mac_expiry_days: int = 0  # 0 = never remove devices that haven't been seen
     event_retention_days: int = 14
 
+    # --- passkeys and verified elevated access ---
+    webauthn_rp_id: str = ""  # empty = host of PUBLIC_GUEST_URL
+    webauthn_rp_name: str = ""  # empty = SITE_NAME
+    webauthn_origins: str = ""  # comma list of exact https origins; empty = origin of PUBLIC_GUEST_URL
+    passkey_challenge_seconds: int = 120
+    passkey_pending_ttl_seconds: int = 259200
+    passkey_max_per_person: int = 5  # approved + pending
+    passkey_max_pending: int = 1
+    passkey_enroll_max_per_hour: int = 5  # registration attempts per person and per MAC
+    passkey_auth_max_failures: int = 10  # failed ceremonies per MAC before a cool-off
+    passkey_auth_window_seconds: int = 600
+    passkey_stepup_seconds: int = 300
+    passkey_new_device_warning_seconds: int = 86400
+    passkey_expiry_check_seconds: int = 60
+    auth_transaction_seconds: int = 600
+    auth_code_seconds: int = 60
+    app_session_absolute_seconds: int = 28800
+    app_session_idle_seconds: int = 1800
+    admin_sensitive_reauth_seconds: int = 900
+
     @property
     def trusted_proxy_networks(self):
         return _networks(self.trusted_proxies)
@@ -157,6 +204,64 @@ class Settings(BaseSettings):
     @property
     def uses_alias(self) -> bool:
         return self.access_mode in ("alias", "both")
+
+    # --- passkeys ---
+    @property
+    def webauthn_rp_id_value(self) -> str:
+        if self.webauthn_rp_id.strip():
+            return self.webauthn_rp_id.strip().lower().rstrip(".")
+        return (urlsplit(self.public_guest_url.strip()).hostname or "").lower()
+
+    @property
+    def webauthn_rp_name_value(self) -> str:
+        return self.webauthn_rp_name.strip() or self.site_name
+
+    def _webauthn_origins(self) -> tuple[list[str], list[str]]:
+        """(usable origins, problems with the rest)."""
+        raw = _split(self.webauthn_origins)
+        if not raw:
+            guest = urlsplit(self.public_guest_url.strip())
+            raw = [f"{guest.scheme}://{guest.netloc}"] if guest.scheme and guest.netloc else []
+        rp_id = self.webauthn_rp_id_value
+        usable: list[str] = []
+        problems: list[str] = []
+        for value in raw:
+            origin, problem = _origin(value, rp_id, allow_http_localhost=not self.session_cookie_secure)
+            if problem:
+                problems.append(f"WEBAUTHN_ORIGINS entry {value!r} ignored: {problem}")
+            elif origin not in usable:
+                usable.append(origin)
+        return usable, problems
+
+    @property
+    def webauthn_origin_list(self) -> list[str]:
+        return self._webauthn_origins()[0]
+
+    def webauthn_origin_problems(self) -> list[str]:
+        """Why configured origins were ignored (logged at startup)."""
+        return self._webauthn_origins()[1]
+
+    def passkey_disabled_reasons(self) -> list[str]:
+        """Every reason passkeys are disabled. Empty = enabled."""
+        problems: list[str] = []
+        origins = self.webauthn_origin_list
+        if not self.webauthn_rp_id_value:
+            problems.append("no WebAuthn RP id: set WEBAUTHN_RP_ID or PUBLIC_GUEST_URL")
+        if not origins:
+            problems.append("no usable WebAuthn origin: set WEBAUTHN_ORIGINS or an https PUBLIC_GUEST_URL")
+        guest_networks = self.forward_auth_untrusted
+        if not guest_networks:
+            problems.append("FORWARD_AUTH_UNTRUSTED_NETWORKS is empty; passkeys need the guest networks")
+        if self.secret_key == DEFAULT_SECRET_KEY or len(self.secret_key) < 32:
+            problems.append("SECRET_KEY is the default or shorter than 32 characters")
+        for proxy in self.trusted_proxy_networks:
+            if any(proxy.version == net.version and proxy.overlaps(net) for net in guest_networks):
+                problems.append(f"TRUSTED_PROXIES entry {proxy} overlaps the guest networks")
+        return problems
+
+    @property
+    def passkeys_enabled(self) -> bool:
+        return not self.passkey_disabled_reasons()
 
 
 @lru_cache
