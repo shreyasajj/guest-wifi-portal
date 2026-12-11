@@ -299,7 +299,7 @@ def test_generator_section(admin, services, session):
     ids = {i: html.unescape(t) for i, t in boxes}
     assert set(ids) == {"traefik-yaml", "traefik-labels"}
     data = yaml.safe_load(ids["traefik-yaml"])["http"]
-    assert data["routers"]["lock-guest-auth"]["priority"] == 1000 and data["routers"]["lock"]["entryPoints"] == ["websecure"]
+    assert data["routers"]["lock-guest-auth"]["priority"] == 10000 and data["routers"]["lock"]["entryPoints"] == ["websecure"]
     assert any(line.startswith("traefik.http.routers.lock.rule=") for line in yaml.safe_load(ids["traefik-labels"])["labels"])
     assert 'data-copy="traefik-yaml"' in out.text and 'data-copy="traefik-labels"' in out.text and "readonly" in out.text
     assert "Replace these placeholders" in out.text  # portal service and the other defaults are still placeholders

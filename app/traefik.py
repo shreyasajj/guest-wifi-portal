@@ -21,7 +21,7 @@ from .models import ProtectedApp
 from .protected import CALLBACK_PREFIX, HOSTNAME, SLUG, hostname_of
 
 # The callback router must win over the application's own router whatever the application's rule length.
-GUEST_AUTH_PRIORITY = 1000
+GUEST_AUTH_PRIORITY = 10000
 AUTH_REQUEST_HEADERS = ["Cookie", "Accept", "User-Agent", "Sec-Fetch-Mode", "Sec-Fetch-Dest", "Sec-Fetch-Site"]
 AUTH_RESPONSE_HEADERS = ["X-Guest-Access", "X-Guest-Name"]
 
