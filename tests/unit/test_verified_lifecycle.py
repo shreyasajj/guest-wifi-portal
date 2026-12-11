@@ -162,11 +162,22 @@ async def test_passkey_revoke_and_reset(world, services, session):
 async def test_grant_removal_and_re_grant(world, services, session):
     services.protected.update_app(session, "lock", actor="a", audience="selected")
     services.protected.add_grant(session, "lock", "u1", actor="a")
+    assert world.verify().status_code == 302  # the audience change ended the old session
+    assert world.sign_in().status_code == 303
     assert world.verify().status_code == 200
     services.protected.remove_grant(session, "lock", "u1", actor="a")
     assert world.verify().status_code == 403
     services.protected.add_grant(session, "lock", "u1", actor="a")
     assert world.verify().status_code == 302
+
+
+async def test_audience_switched_away_and_back_does_not_revive_a_session(world, services, session):
+    services.protected.update_app(session, "lock", actor="a", audience="selected")
+    assert world.verify().status_code == 403  # not granted
+    services.protected.update_app(session, "lock", actor="a", audience="all")
+    assert world.verify().status_code == 302  # the old session stays dead: a new sign-in is needed
+    assert world.sign_in().status_code == 303
+    assert world.verify().status_code == 200
 
 
 async def test_person_removal_deletes_everything(world, services, session):

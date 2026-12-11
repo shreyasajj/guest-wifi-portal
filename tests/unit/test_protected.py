@@ -317,6 +317,8 @@ def test_list_get_and_host_lookup(svc, session, lock):
         ({"enabled": False}, True),
         ({"policy": "elevated"}, True),
         ({"hostname": OTHER_HOST}, True),
+        ({"audience": "selected"}, True),
+        ({"audience": "all"}, False),
         ({"name": "Front door"}, False),
         ({"enabled": True}, False),
         ({"policy": "verified_elevated"}, False),

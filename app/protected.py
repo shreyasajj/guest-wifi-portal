@@ -318,8 +318,8 @@ class ProtectedAppService:
         }
 
     def update_app(self, session: Session, app_id: str, *, actor: str, **fields: Any) -> ProtectedApp:
-        """Change an application. Disabling it, or changing its policy or hostname, ends every session
-        (generation + 1)."""
+        """Change an application. Disabling it, or changing its policy, hostname or audience, ends every
+        session (generation + 1), so switching the audience away and back can't revive an old session."""
         with immediate(session):
             app = self.get_app(session, app_id)
             if app is None:
@@ -332,6 +332,7 @@ class ProtectedAppService:
                 (values.get("enabled", app.enabled) is False and app.enabled)
                 or values.get("policy", app.policy) != app.policy
                 or values.get("hostname", app.hostname) != app.hostname
+                or values.get("audience", app.audience) != app.audience
             )
             session.execute(
                 update(ProtectedApp)
