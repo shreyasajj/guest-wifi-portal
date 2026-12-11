@@ -537,6 +537,8 @@ def test_revoke(svc, session, maya, auth, hook_calls):
     cred = approved(svc, session, maya, auth)
     out = svc.revoke(session, cred.id, actor="alice", reason="lost\nphone")
     assert out.status == "revoked" and out.revoke_reason == "lost phone" and out.revoked_at is not None
+    assert (out.decided_by, out.revoked_by) == ("admin", "alice")  # the approver is kept
+    assert events(session, "passkey_revoked")[0]["decided_by"] == "alice"  # the event names who revoked it
     assert hook_calls == [("u1", cred.id, "passkey_revoked")]
     assert events(session, "passkey_revoked")[0]["status"] == "revoked"
     assert ident(session).established
@@ -738,6 +740,7 @@ def test_reset_semantics(svc, session, maya, auth, settings, hook_calls):
     assert after.user_handle != handle
     assert [fresh(session, x).status for x in (a, b)] == ["revoked", "revoked"]
     assert fresh(session, a).revoke_reason == "reset"
+    assert [(fresh(session, x).decided_by, fresh(session, x).revoked_by) for x in (a, b)] == [("admin", "alice"), (None, "alice")]
     assert session.get(WebAuthnChallenge, open_challenge.challenge_id, populate_existing=True).consumed_at is not None
     assert hook_calls == [("u1", None, "passkeys_reset")]
     assert events(session, "passkeys_reset") == [

@@ -259,7 +259,8 @@ class PasskeyService:
             "credential_name": cred.name,
             "kind": cred.kind,
             "status": cred.status,
-            "decided_by": cred.decided_by,
+            # Who made this change, as before revoked_by existed: the revoking admin for a revoked passkey.
+            "decided_by": cred.revoked_by or cred.decided_by,
         }
 
     def _publish(self, session: Session, type_: str, pks: list[str]) -> None:
@@ -943,7 +944,7 @@ class PasskeyService:
                 PasskeyStatus.revoked.value,
                 revoked_at=now,
                 revoke_reason=clean_name(reason) or "revoked",
-                decided_by=actor,
+                revoked_by=actor,
             ):
                 raise PasskeyError("not_approved", credential_pk)
             self._hook(session, cred.person_uid, credential_pk=credential_pk, reason="passkey_revoked")
@@ -1010,7 +1011,7 @@ class PasskeyService:
                 status=PasskeyStatus.revoked.value,
                 revoked_at=now,
                 revoke_reason="reset",
-                decided_by=actor,
+                revoked_by=actor,
             )
             self._consume_open_challenges(session, person_uid, now)
             self._hook(session, person_uid, credential_pk=None, reason="passkeys_reset")

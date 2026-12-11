@@ -9,7 +9,7 @@
 <h3 style="margin:8px 16px 0">Passkeys</h3>
 {% if not creds %}<div class="empty">No passkeys registered.</div>{% else %}
 <div class="table-wrap"><table class="stack">
-<thead><tr><th>Name</th><th>Status</th><th>Kind</th><th>Registered</th><th>Approved</th><th>Last used</th><th>Decided or revoked by</th><th>Reported by the authenticator</th><th></th></tr></thead>
+<thead><tr><th>Name</th><th>Status</th><th>Kind</th><th>Registered</th><th>Approved</th><th>Last used</th><th>Approved by</th><th>Revoked by</th><th>Reported by the authenticator</th><th></th></tr></thead>
 <tbody>
 {% for c in creds %}
 <tr>
@@ -19,7 +19,8 @@
   <td data-label="Registered">{{ c.created_at|utc }}</td>
   <td data-label="Approved">{% if c.status in ('approved', 'revoked') and c.decided_at %}{{ c.decided_at|utc }}{% endif %}</td>
   <td data-label="Last used">{{ c.last_used_at|ago }}</td>
-  <td data-label="Decided or revoked by">{{ c.decided_by or '' }}</td>
+  <td data-label="Approved by">{% if c.status in ('approved', 'revoked') and c.decided_at %}{{ c.decided_by or '' }}{% endif %}</td>
+  <td data-label="Revoked by">{{ c.revoked_by or '' }}</td>
   <td data-label="Reported by the authenticator">{{ 'multi-device (can sync)' if c.device_type == 'multi_device' else ('single device' if c.device_type == 'single_device' else 'no type reported') }}{% if c.backed_up %}, backed up{% endif %}{% if c.transports %}, via {{ c.transports|join(', ') }}{% endif %}{% if c.aaguid and c.aaguid != '00000000-0000-0000-0000-000000000000' %}<br><small class="mono">AAGUID {{ c.aaguid }}</small>{% endif %}<br><small style="color:var(--muted)">Self-reported; it does not identify a physical device.</small></td>
   <td data-label="">
     <div class="chips" style="justify-content:flex-end">

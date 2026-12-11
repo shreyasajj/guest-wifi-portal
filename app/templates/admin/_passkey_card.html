@@ -49,7 +49,7 @@
   {% else %}
   <div class="meta">
     <span>Decided {% if cred.decided_at %}{{ cred.decided_at|utc }}{% else %}-{% endif %}{% if cred.decided_by %} by {{ cred.decided_by }}{% endif %}</span>
-    {% if cred.revoked_at %}<span>Revoked {{ cred.revoked_at|utc }}{% if cred.revoke_reason %} ({{ cred.revoke_reason }}){% endif %}</span>{% endif %}
+    {% if cred.revoked_at %}<span>Revoked {{ cred.revoked_at|utc }}{% if cred.revoked_by %} by {{ cred.revoked_by }}{% endif %}{% if cred.revoke_reason %} ({{ cred.revoke_reason }}){% endif %}</span>{% endif %}
   </div>
   {% endif %}
   <p class="sub" style="margin:0"><a href="/admin/people/{{ cred.person_uid }}/passkeys">All passkeys and sessions of {{ person.display_name if person else 'this person' }}</a></p>

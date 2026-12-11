@@ -263,9 +263,10 @@ class PasskeyCredential(SQLModel, table=True):
     created_at: datetime = Field(default_factory=utcnow)
     expires_at: datetime | None = None  # pending deadline
     decided_at: datetime | None = None
-    decided_by: str | None = None
+    decided_by: str | None = None  # who approved, denied, cancelled or expired the request; never overwritten later
     last_used_at: datetime | None = None
     revoked_at: datetime | None = None
+    revoked_by: str | None = None  # the admin who revoked it, or reset the person's passkeys
     revoke_reason: str | None = None
     request_ip: str | None = None
     request_mac: str | None = None

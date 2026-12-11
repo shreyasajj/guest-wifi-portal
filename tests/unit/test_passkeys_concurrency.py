@@ -150,7 +150,7 @@ def test_approve_racing_reset_loses_and_changes_nothing(services, maya):
     with session_scope() as s:
         got = s.get(PasskeyCredential, cred.id)
         identity = s.get(PasskeyIdentity, "u1")
-        assert got.status == "revoked" and got.decided_by == "alice"
+        assert got.status == "revoked" and got.revoked_by == "alice" and got.decided_by is None  # never approved
         assert identity.generation == 1 and not identity.established
 
 

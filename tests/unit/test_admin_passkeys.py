@@ -383,6 +383,18 @@ async def test_a_credential_of_every_status_renders(admin, services, session, op
 
 
 # ------------------------------------------------------- rename and revoke
+async def test_approver_and_revoker_are_both_shown(admin, settings, services, session, opn):
+    _person, cred, _ = await request_for(services, session, opn)
+    services.passkeys.approve(session, cred.id, actor="bob")
+    post(admin, f"/admin/passkeys/{cred.id}/revoke")
+    block = admin.get("/admin/people/u1/passkeys/block").text
+    assert "<th>Approved by</th><th>Revoked by</th>" in block and "Decided or revoked by" not in block
+    assert '<td data-label="Approved by">bob</td>' in block
+    assert f'<td data-label="Revoked by">{settings.admin_username}</td>' in block
+    card = texts(admin.get(f"/admin/passkeys/{cred.id}"))
+    assert " by bob" in card and f" by {settings.admin_username} (" in card
+
+
 async def test_rename_and_revoke(admin, services, session, opn):
     _person, cred, _ = await request_for(services, session, opn, approve=True)
     assert "Renamed to Kitchen phone" in post(admin, f"/admin/passkeys/{cred.id}/rename", name="  Kitchen   phone ").text
