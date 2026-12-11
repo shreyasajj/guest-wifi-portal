@@ -1,21 +1,21 @@
 {% if not people %}<div class="empty">{% if access_filter %}No one has {{ access_filter }} access.{% else %}No guests yet. People appear here after their first sign-in.{% endif %}</div>{% else %}
-<div class="table-wrap"><table>
+<div class="table-wrap"><table class="stack">
 <thead><tr><th>Name</th><th>Phone</th><th>Email</th><th>Status</th><th>Access</th><th>Devices</th><th></th></tr></thead>
 <tbody>
 {% for p in people %}
 <tr>
-  <td><b>{{ p.name }}</b></td>
-  <td class="mono">{{ p.phones|join(', ') }}</td>
-  <td>{{ p.email or '' }}</td>
-  <td>{% if p.blocked %}<span class="pill bad">Blocked</span>
+  <td data-label="Name"><b>{{ p.name }}</b></td>
+  <td data-label="Phone" class="mono">{{ p.phones|join(', ') }}</td>
+  <td data-label="Email">{{ p.email or '' }}</td>
+  <td data-label="Status">{% if p.blocked %}<span class="pill bad">Blocked</span>
       {% elif not p.tracked_device_mac %}<span class="pill off">No phone</span>
       {% elif p.home %}<span class="pill ok">Home</span>{% else %}<span class="pill off">Away</span>{% endif %}</td>
-  <td>{% if p.access_level == 'elevated' %}<span class="pill warn" title="All their devices can reach elevated-only sites">Elevated</span>
+  <td data-label="Access">{% if p.access_level == 'elevated' %}<span class="pill warn" title="All their devices can reach elevated-only sites">Elevated</span>
       {% else %}<span class="pill off" title="Regular guest-protected sites only">Standard</span>{% endif %}</td>
-  <td><div class="chips">{% for d in p.devices %}
+  <td data-label="Devices"><div class="chips">{% for d in p.devices %}
     <span class="pill {{ 'bad' if d.revoked else ('ok' if d.online else 'off') }}" title="{{ d.mac }} · {{ d.access_level }} access">{{ d.label }}{% if d.type == 'phone' and not d.revoked %} ★{% endif %}</span>
   {% endfor %}</div></td>
-  <td style="text-align:right"><div class="chips" style="justify-content:flex-end">
+  <td data-label="" style="text-align:right"><div class="chips" style="justify-content:flex-end">
     {% if p.access_level == 'elevated' %}
     <button class="chip plain" hx-post="/admin/people/{{ p.person_uid }}/access" hx-vals='{"access_level": "standard"}' hx-target="#flash"
       hx-confirm="Revoke elevated access for {{ p.name }}? All their devices lose access to elevated-only sites on their next request. Standard access stays.">Revoke elevated</button>

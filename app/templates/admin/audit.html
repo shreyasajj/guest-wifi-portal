@@ -8,16 +8,16 @@
     </div>
   </div>
   {% if not rows %}<div class="empty">No entries.</div>{% else %}
-  <div class="table-wrap"><table>
+  <div class="table-wrap"><table class="stack">
   <thead><tr><th>Time (UTC)</th><th>Action</th><th>Actor</th><th>Target</th><th>Details</th></tr></thead>
   <tbody>
   {% for r in rows %}
   <tr>
-    <td class="mono">{{ r.at.strftime('%Y-%m-%d %H:%M:%S') }}</td>
-    <td>{% if r.needs_review %}<span class="pill warn">review</span> {% endif %}{{ r.action.replace('_', ' ') }}</td>
-    <td>{{ r.actor }}</td>
-    <td class="mono">{{ r.target or '' }}</td>
-    <td class="mono" style="max-width:420px;white-space:normal;word-break:break-word">{% for k, v in r.detail.items() if v not in (None, '', []) %}{{ k }}={{ v }}{% if not loop.last %} · {% endif %}{% endfor %}</td>
+    <td data-label="Time (UTC)" class="mono">{{ r.at.strftime('%Y-%m-%d %H:%M:%S') }}</td>
+    <td data-label="Action">{% if r.needs_review %}<span class="pill warn">review</span> {% endif %}{{ r.action.replace('_', ' ') }}</td>
+    <td data-label="Actor">{{ r.actor }}</td>
+    <td data-label="Target" class="mono">{{ r.target or '' }}</td>
+    <td data-label="Details" class="mono" style="max-width:420px;white-space:normal;word-break:break-word">{% for k, v in r.detail.items() if v not in (None, '', []) %}{{ k }}={{ v }}{% if not loop.last %} · {% endif %}{% endfor %}</td>
   </tr>
   {% endfor %}
   </tbody></table></div>

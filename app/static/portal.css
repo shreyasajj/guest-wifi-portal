@@ -174,3 +174,52 @@ details summary{cursor:pointer}
 .error-search input{min-width:0;width:100%}
 @media(max-width:600px){.error-search{grid-template-columns:minmax(0,1fr) auto}.error-search label,.error-search input{grid-column:1/-1}}
 @media(max-width:480px){.error-details{grid-template-columns:minmax(0,1fr);gap:3px}.error-details dd{margin-bottom:8px}}
+
+/* ---------- admin on a phone ---------- */
+/* Tables become one card per row: each cell is "label  value", the label taken from data-label. */
+@media (max-width:760px){
+  .topbar{padding-top:max(12px,env(safe-area-inset-top));gap:8px}
+  .topbar .brand{font-size:.68rem;letter-spacing:.18em}
+  .tabs{padding-top:14px;scrollbar-width:none;scroll-snap-type:x proximity}
+  .tabs::-webkit-scrollbar{display:none}
+  .tabs a{padding:11px 14px;scroll-snap-align:start}
+  .wrap{padding-top:16px;padding-bottom:max(32px,env(safe-area-inset-bottom));gap:16px}
+  .admin h1{font-size:1.4rem}
+  .stats{grid-template-columns:1fr 1fr;gap:10px}
+  .stat{padding:12px}.stat b{font-size:1.6rem}
+  .panel-h{padding:12px 14px}
+  .panel-h .actions,.panel-h .inline-form{margin-left:0!important;width:100%}
+  .approvals,.error-list{padding:10px}
+  .approval .exp{margin-left:0;width:100%}
+  .approval .chips>.chip,.approval .chips>details{flex:1 1 100%}
+  .approval details>summary.chip{display:block;text-align:center}
+  /* 44px tap targets; 16px inputs so iOS does not zoom the page on focus */
+  .chip{padding:11px 14px;min-height:44px;font-size:.85rem}
+  a.chip{display:inline-flex;align-items:center}
+  .topbar .who button{padding:9px 12px;min-height:40px}
+  .inline-form select,.inline-form input,.admin-input,.error-search input{font-size:16px;min-height:44px;flex:1 1 140px;min-width:0}
+  .picker label{padding:6px 0}
+  .feed li{padding:10px 14px}
+
+  .table-wrap{overflow-x:visible}
+  table.stack,table.stack tbody,table.stack tr,table.stack td{display:block}
+  table.stack thead{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+  table.stack tr{padding:12px 14px;border-top:1px solid var(--line);display:grid;grid-template-columns:minmax(0,1fr);gap:8px}
+  table.stack tr:first-child{border-top:0}
+  table.stack td{border:0;padding:0 0 0 102px;position:relative;min-height:1.4em;text-align:left!important;max-width:none!important;overflow-wrap:anywhere}
+  table.stack td::before{content:attr(data-label);position:absolute;left:0;top:0;width:92px;color:var(--muted);
+    font:700 .68rem/1.6 var(--f-body);text-transform:uppercase;letter-spacing:.06em}
+  table.stack td[data-label=""]{padding-left:0;display:flex;flex-wrap:wrap;gap:8px;margin-top:4px}
+  table.stack td[data-label=""]::before{content:none}
+  table.stack td:first-child{font-size:1rem}
+  table.stack td:empty{display:none}
+  table.stack .chips{justify-content:flex-start!important}
+  table.stack td[data-label=""]>.chips{flex:1 1 100%}
+  table.stack td[data-label=""] .chip{flex:1 1 auto;text-align:center;justify-content:center}
+  table.stack details{flex:1 1 auto}
+  table.stack details[open]{flex-basis:100%}
+  table.stack details>summary.chip{display:block;text-align:center}
+  table.stack td:has(>form){padding-left:0;padding-top:1.6em}
+  table.stack td:has(>form)::before{width:auto}
+  table.stack .inline-form .chip{flex:1 1 100%}
+}
