@@ -28,7 +28,8 @@
     <select class="admin-input" name="audience">
       <option value="all" {% if values.audience == 'all' %}selected{% endif %}>Everyone who meets the policy</option>
       <option value="selected" {% if values.audience == 'selected' %}selected{% endif %}>Selected people only</option>
-    </select>{{ err('audience') }}</label>
+    </select>
+    <span class="hint">Changing it ends every session.</span>{{ err('audience') }}</label>
   <label><span><input type="checkbox" name="enabled" value="1" {% if values.enabled %}checked{% endif %}> Enabled</span>
     <span class="hint">Disabling ends every session of the application.</span></label>
   <label>Allowed return paths (one per line)<textarea class="admin-input" name="return_prefixes" rows="3">{{ values.return_prefixes }}</textarea>

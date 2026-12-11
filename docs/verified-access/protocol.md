@@ -96,7 +96,7 @@ Traefik forwards the whole `Cookie` header to the backend; without a plugin it c
 | **Reset passkeys** | every passkey, request and session of the person ends, and enrollment starts over |
 | the person is blocked or lowered to standard | sessions end, pending requests are cancelled; approved passkeys are kept but unusable until the person is elevated again |
 | a device is revoked or blocked | sessions created from that device end |
-| the application is disabled, its policy or host is changed, or a grant is removed | sessions end |
+| the application is disabled, its policy, host or audience is changed, or a grant is removed | sessions end |
 | the person disappears (last device removed) | their passkeys, grants and sessions are deleted |
 | contact sync from Nextcloud | touches none of this |
 
