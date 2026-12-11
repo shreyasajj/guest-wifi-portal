@@ -487,12 +487,35 @@ FORWARD_AUTH_UNTRUSTED_NETWORKS=10.0.20.0/24,2001:db8:20::/64
 cp .env.example .env
 # fill in OPNsense, CardDAV, TRUSTED_PROXIES, ADMIN_ALLOWED_NETWORKS, API_TOKENS ...
 python3 -c "import secrets; print(secrets.token_urlsafe(48))"      # SECRET_KEY
-python3 -c "import secrets; print(secrets.token_urlsafe(32))"      # API_TOKENS (for Home Assistant)
 docker compose pull                                                # image built by GitHub Actions (see below)
+docker compose run --rm portal python -m app.hashtoken             # API_TOKENS: token for Home Assistant, sha256:... line for .env
 docker compose run --rm portal python -m app.hashpw                # paste the hash into ADMIN_PASSWORD_HASH in single quotes
 docker compose up -d
 docker compose logs -f
 ```
+
+### API tokens: keep only the hash in `.env`
+
+`python -m app.hashtoken` prints a new random token and its hash (`python -m app.hashtoken <token>` hashes one you already have):
+
+```
+token (for the client): pV0c...           <- paste into Home Assistant, then forget it
+hash  (for .env):       sha256:9f2b...    <- API_TOKENS or API_ACCESS_ADMIN_TOKENS
+```
+
+`API_TOKENS` and `API_ACCESS_ADMIN_TOKENS` are comma lists; each entry is either a `sha256:<hex>` hash or a plain token, and both kinds can be mixed. With a hash, someone who reads `.env` can't call the API: the hash itself is not accepted as a token. The tokens are hashed, not encrypted, because the portal only has to check them and never needs them back; encryption would need a key stored next to the file. Plain SHA-256 is safe here because the token is long and random (the command refuses anything under 32 characters); it would not be for a password, which is why `ADMIN_PASSWORD_HASH` uses argon2. Home Assistant keeps its own copy of the token in its configuration storage.
+
+### Logs
+
+`LOG_LEVEL` (`DEBUG`, `INFO`, `WARNING`, `ERROR`) applies to the portal **and** to the web server's request lines. At `INFO` every request is printed, including each `/auth/verify` check Traefik makes; at `WARNING` those lines are gone and you see only problems.
+
+A refused ForwardAuth check is logged as a warning, an allowed one is not logged at all:
+
+```
+WARNING app.routes.forwardauth: forward auth: denied elevated access to private.example.com for 10.0.20.50 (mac aa:bb:cc:00:00:01): insufficient_access
+```
+
+The reasons are `unknown_device`, `insufficient_access`, `blocked`, `revoked`, `owner_missing`, `not_through_trusted_proxy` (something other than Traefik called the endpoint) and `no_client_address`. The site name comes from the guest's request and is for reading only. Set `FORWARD_AUTH_LOG_DENIALS=false` to stop these lines; an unreachable OPNsense or database and a misconfigured middleware are still logged.
 
 The SQLite database lives in the `portal-data` volume. The container runs one worker on purpose: the live-event bus and the OPNsense write locks are in-process.
 
@@ -714,11 +737,12 @@ Internet-block enforcement also uses `GET /api/diagnostics/interface/get_ndp` to
 
 ## Portal API
 
-Bearer-token auth (`API_TOKENS`), only from `ADMIN_ALLOWED_NETWORKS`.
+Bearer-token auth (`API_TOKENS`, entries plain or [hashed](#api-tokens-keep-only-the-hash-in-env)), only from `ADMIN_ALLOWED_NETWORKS`.
 
 | Method | Path | |
 |---|---|---|
 | GET | `/api/status` | counts |
+| GET | `/api/token` | `{"can_change_access": true \| false}`: whether the caller's token is in `API_ACCESS_ADMIN_TOKENS` |
 | GET | `/api/snapshot` | live status, people and devices (blocked entries omitted), unidentified and pending approvals |
 | GET | `/api/people`, `/api/devices`, `/api/unidentified`, `/api/approvals?status=pending`, `/api/audit` | lists |
 | POST | `/api/approvals/{id}/approve` | body `{"save_birthday": true, "contact_uid": "optional"}`; `409` if already resolved |

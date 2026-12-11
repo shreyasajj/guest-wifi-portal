@@ -30,6 +30,10 @@ CSP = (
 def create_app(settings: Settings | None = None, services: Services | None = None) -> FastAPI:
     st = settings or get_settings()
     logging.basicConfig(level=st.log_level.upper(), format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    # uvicorn sets its own loggers to INFO before the app is built; without this LOG_LEVEL=WARNING would
+    # still print a line for every request (every /auth/verify check).
+    for name in ("uvicorn", "uvicorn.error", "uvicorn.access"):
+        logging.getLogger(name).setLevel(st.log_level.upper())
     init_engine(st.database_url)
     set_site_name(st.site_name)
     owns_services = services is None

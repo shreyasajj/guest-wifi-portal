@@ -14,7 +14,7 @@ from ..diagnostics import record_failure
 from ..macs import normalize_mac
 from ..models import AccessLevel, ApprovalRequest, AuditLog, DecidedBy, Device, Person, access_level_of, iso
 from ..opnsense import OPNsenseError
-from ..security import require_access_admin_token, require_api_token
+from ..security import require_access_admin_token, require_api_token, token_is_access_admin
 from ..views import approvals_view, devices_view, people_view, sse_stream, status_view, unidentified_view
 
 router = APIRouter(prefix="/api", dependencies=[Depends(require_api_token)])
@@ -40,6 +40,12 @@ def _decided_by(actor: str) -> DecidedBy:
 @router.get("/status")
 def status(session: Session = Depends(get_session)):
     return status_view(session)
+
+
+@router.get("/token")
+def token_info(request: Request):
+    """What the caller's token may do, so a client only offers what will work."""
+    return {"can_change_access": token_is_access_admin(request)}
 
 
 @router.get("/people")

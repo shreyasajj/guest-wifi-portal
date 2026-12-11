@@ -54,6 +54,19 @@ def needs_device(ip: str, untrusted) -> bool:
     return _in_any(ip, untrusted)
 
 
+def _site(request: Request) -> str:
+    """The site the guest asked for, for the log line only (never for the decision). Client-supplied."""
+    host = request.headers.get("x-forwarded-host", "")
+    return "".join(c for c in host if c.isprintable() and not c.isspace())[:100] or "-"
+
+
+def _log_denial(request: Request, required: str, ip: str, mac: str | None, reason: str) -> None:
+    if request.app.state.services.settings.forward_auth_log_denials:
+        log.warning(
+            "forward auth: denied %s access to %s for %s (mac %s): %s", required, _site(request), ip, mac or "unknown", reason
+        )
+
+
 def _deny(status: int, message: str, link: str = "") -> Response:
     extra = f'<p><a href="{html.escape(link)}">{html.escape(link)}</a></p>' if link else ""
     body = (
@@ -72,7 +85,7 @@ async def verify(request: Request) -> Response:
     # X-Forwarded-For), the "client" would be the proxy itself, which is outside the untrusted networks.
     xff = request.headers.get("x-forwarded-for")
     if not _in_any(peer, st.trusted_proxy_networks) or not xff:
-        log.warning("forward auth: refused a check that did not come through a trusted proxy")
+        _log_denial(request, "-", peer or "-", None, "not_through_trusted_proxy")
         return _deny(403, NOT_REGISTERED)
     try:
         required = parse_required_access(request.url.query)
@@ -83,6 +96,7 @@ async def verify(request: Request) -> Response:
     ip = resolve_client_ip(peer, xff, st.trusted_proxy_networks)
     if _in_any(ip, st.trusted_proxy_networks):
         # Every hop is a proxy: no client to identify. A proxy is never trusted on its own behalf.
+        _log_denial(request, required.value, ip, None, "no_client_address")
         return _deny(403, NOT_REGISTERED)
     if not needs_device(ip, st.forward_auth_untrusted):
         return PlainTextResponse("ok", headers={**HEADERS, "X-Guest-Access": "outside-untrusted-networks"})
@@ -102,7 +116,7 @@ async def verify(request: Request) -> Response:
     if decision.allowed:
         headers = {**HEADERS, "X-Guest-Access": decision.level.value, **name_header(decision.name)}
         return PlainTextResponse("ok", headers=headers)
-    log.debug("forward auth: denied %s access (%s)", required.value, decision.reason)
+    _log_denial(request, required.value, ip, mac, decision.reason)
     if decision.registered:
         # Signing in again would not help, so no link to the portal.
         return _deny(403, NO_PERMISSION)
