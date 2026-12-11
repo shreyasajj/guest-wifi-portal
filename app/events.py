@@ -29,6 +29,13 @@ EVENT_TYPES = {
     "device_updated",
     "person_access_changed",
     "auto_approve_changed",
+    "passkey_requested",
+    "passkey_approved",
+    "passkey_denied",
+    "passkey_expired",
+    "passkey_cancelled",
+    "passkey_revoked",
+    "passkeys_reset",
 }
 
 

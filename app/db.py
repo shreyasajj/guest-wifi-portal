@@ -65,6 +65,36 @@ def session_scope() -> Iterator[Session]:
         yield session
 
 
+@contextmanager
+def immediate(session: Session, *, join: bool = False) -> Iterator[Session]:
+    """Run the block as one SQLite write transaction started with BEGIN IMMEDIATE: the write lock is
+    taken before the first read, so the block's reads and writes are isolated from every other writer
+    (a second writer waits up to busy_timeout). Commits when the block ends, rolls back on an exception.
+
+    The session must not already be inside a database transaction (pending writes); that raises
+    RuntimeError, so a caller can't silently lose isolation. join=True instead runs the block inside the
+    caller's open transaction when there is one (its write lock is held once it has written) and leaves
+    committing or rolling back to the caller; with no open transaction it behaves as above.
+
+    How: the pysqlite dialect leaves BEGIN to the sqlite3 module, which emits a deferred BEGIN before the
+    first INSERT/UPDATE/DELETE and nothing for SELECT. Issuing BEGIN IMMEDIATE on the driver connection
+    first makes the module see an open transaction and add nothing; SQLAlchemy's commit/rollback then end
+    it. Other code paths keep the default behaviour. Only the sqlite3 driver is supported."""
+    driver = session.connection().connection.driver_connection
+    if driver.in_transaction:
+        if not join:
+            raise RuntimeError("immediate() needs a session without an open write transaction; commit first")
+        yield session
+        return
+    driver.execute("BEGIN IMMEDIATE")
+    try:
+        yield session
+        session.commit()
+    except BaseException:
+        session.rollback()
+        raise
+
+
 def get_session() -> Iterator[Session]:
     """FastAPI dependency."""
     with Session(get_engine(), expire_on_commit=False) as session:

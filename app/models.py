@@ -204,3 +204,88 @@ class AliasSnapshot(SQLModel, table=True):
     @property
     def macs(self) -> set[str]:
         return set(json.loads(self.macs_json or "[]"))
+
+
+# ------------------------------------------------------------------ passkeys
+class PasskeyKind(str, Enum):
+    first = "first"  # the person's first credential (identity not established yet)
+    additional = "additional"  # registered while stepped up with an approved credential
+    replacement = "replacement"  # the first credential after a reset
+
+
+class PasskeyStatus(str, Enum):
+    pending = "pending"
+    approved = "approved"
+    denied = "denied"
+    expired = "expired"
+    cancelled = "cancelled"
+    revoked = "revoked"
+
+
+class ChallengePurpose(str, Enum):
+    register = "register"
+    login = "login"  # application sign-in
+    stepup = "stepup"  # the guest's passkey manage page
+
+
+class PasskeyIdentity(SQLModel, table=True):
+    """One row per person, created lazily. `generation` is bumped by a reset; everything carrying an
+    older generation is dead."""
+
+    __tablename__ = "passkey_identity"
+
+    person_uid: str = Field(primary_key=True, foreign_key="person.contact_uid")
+    generation: int = 0
+    established: bool = False  # a credential of this generation was approved; cleared only by a reset
+    reset_count: int = 0
+    user_handle: str  # WebAuthn user.id: 32 random bytes, base64url; new on every reset
+    updated_at: datetime = Field(default_factory=utcnow)
+
+
+class PasskeyCredential(SQLModel, table=True):
+    __tablename__ = "passkey_credential"
+
+    id: str = Field(default_factory=lambda: uuid.uuid4().hex, primary_key=True)  # handle; not the WebAuthn id
+    person_uid: str = Field(index=True, foreign_key="person.contact_uid")
+    credential_id: str = Field(unique=True)  # WebAuthn credential id, base64url
+    public_key: str  # COSE key, base64url
+    sign_count: int = 0
+    name: str = ""
+    kind: str = PasskeyKind.first.value
+    status: str = Field(default=PasskeyStatus.pending.value, index=True)
+    generation: int = 0
+    confirm_code: str = ""  # shown to the requesting browser and the admin; grants nothing
+    aaguid: str = ""
+    transports_json: str = "[]"
+    device_type: str | None = None  # single_device / multi_device, as reported
+    backed_up: bool = False
+    created_at: datetime = Field(default_factory=utcnow)
+    expires_at: datetime | None = None  # pending deadline
+    decided_at: datetime | None = None
+    decided_by: str | None = None
+    last_used_at: datetime | None = None
+    revoked_at: datetime | None = None
+    revoke_reason: str | None = None
+    request_ip: str | None = None
+    request_mac: str | None = None
+    user_agent: str | None = None
+    request_device_first_seen: datetime | None = None  # first_seen of the requesting device, for the admin
+
+    @property
+    def transports(self) -> list[str]:
+        return json.loads(self.transports_json or "[]")
+
+
+class WebAuthnChallenge(SQLModel, table=True):
+    __tablename__ = "webauthn_challenge"
+
+    id: str = Field(primary_key=True)
+    purpose: str
+    person_uid: str = Field(index=True, foreign_key="person.contact_uid")
+    generation: int = 0
+    challenge: str  # base64url, 32 random bytes
+    binding: str  # sha256 hex of the browser's guest-session nonce
+    transaction_id: str | None = None
+    created_at: datetime = Field(default_factory=utcnow)
+    expires_at: datetime
+    consumed_at: datetime | None = None

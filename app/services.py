@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 
 from .approvals import ApprovalService
@@ -10,7 +11,10 @@ from .devices import DeviceService
 from .events import EventBus
 from .forwardauth import NeighborResolver
 from .opnsense import AccessController, OPNsenseClient
+from .passkeys import PasskeyService
 from .ratelimit import LimitPolicy, LoginLimiter
+
+log = logging.getLogger(__name__)
 
 
 @dataclass
@@ -24,6 +28,7 @@ class Services:
     devices: DeviceService
     limiter: LoginLimiter
     neighbors: NeighborResolver
+    passkeys: PasskeyService
 
     async def aclose(self) -> None:
         await self.opn.aclose()
@@ -67,6 +72,14 @@ def build_services(st: Settings, *, opn_transport=None, carddav_transport=None) 
         transport=carddav_transport,
     )
     bus = EventBus()
+    for problem in st.webauthn_origin_problems():
+        log.error("passkeys: %s", problem)
+    for reason in st.passkey_disabled_reasons():
+        log.info("passkeys disabled: %s", reason)
+    passkeys = PasskeyService(bus, st)
+    devices = DeviceService(bus, access)
+    # Delete a removed person's passkey rows before the person row (foreign keys are enforced).
+    devices.person_purgers.append(passkeys.purge_person)
     return Services(
         settings=st,
         opn=opn,
@@ -80,11 +93,12 @@ def build_services(st: Settings, *, opn_transport=None, carddav_transport=None) 
             cooldown_seconds=st.approval_cooldown_seconds,
             auto_approve_max_hours=st.auto_approve_max_hours,
         ),
-        devices=DeviceService(bus, access),
+        devices=devices,
         limiter=LoginLimiter(
             LimitPolicy(
                 st.login_max_failures, st.login_window_seconds, st.login_backoff_base_seconds, st.login_backoff_max_seconds
             )
         ),
         neighbors=NeighborResolver(opn, st.guest_interface_list, st.forward_auth_neighbor_cache_seconds),
+        passkeys=passkeys,
     )

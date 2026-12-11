@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from sqlmodel import Session, delete, select
 
 from .blocksync import has_blocked_source
-from .db import session_scope
+from .db import immediate, session_scope
 from .diagnostics import set_step
 from .events import EventBus, audit
 from .matching import Contact
@@ -107,6 +108,10 @@ class DeviceService:
     def __init__(self, bus: EventBus, access: AccessController):
         self.bus = bus
         self.access = access
+        # Called as purger(session, person_uid) inside remove_person_if_orphaned's transaction, in list
+        # order, before the person row is deleted; they delete the person's rows in other tables and must
+        # not commit. A purger whose rows reference another purger's rows goes before it.
+        self.person_purgers: list[Callable[[Session, str], None]] = []
 
     async def register(
         self,
@@ -236,17 +241,21 @@ class DeviceService:
 
     def remove_person_if_orphaned(self, session: Session, person_uid: str, *, actor: str) -> bool:
         """Delete a person who has no active devices left, along with their revoked device rows.
-        The audit log keeps the history. Signing in again recreates them from CardDAV."""
-        person = session.get(Person, person_uid)
-        if person is None or person.blocked:
-            return False
-        devices = session.exec(select(Device).where(Device.person_uid == person_uid)).all()
-        if any(not d.revoked or d.blocked for d in devices):
-            return False
-        for d in devices:
-            session.delete(d)
-        session.delete(person)
-        session.commit()
+        The audit log keeps the history. Signing in again recreates them from CardDAV. Their passkey (and
+        other person_purgers') rows go in the same write transaction."""
+        with immediate(session, join=True):
+            person = session.get(Person, person_uid)
+            if person is None or person.blocked:
+                return False
+            devices = session.exec(select(Device).where(Device.person_uid == person_uid)).all()
+            if any(not d.revoked or d.blocked for d in devices):
+                return False
+            for purge in self.person_purgers:
+                purge(session, person_uid)
+            for d in devices:
+                session.delete(d)
+            session.delete(person)
+            session.commit()
         audit(
             session,
             "person_removed",
