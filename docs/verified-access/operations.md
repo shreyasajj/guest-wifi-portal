@@ -14,7 +14,7 @@
 
    The relying party id defaults to the host of `PUBLIC_GUEST_URL`. **Decide it once.** A passkey is tied to the relying party id: if `wifi.home.example` becomes something else later, every passkey stops working and everyone has to enroll again. Using a shared parent domain (`WEBAUTHN_RP_ID=home.example`, with `WEBAUTHN_ORIGINS=https://wifi.home.example`) allows moving the guest host later within that domain, at the price of a wider id.
 3. `docker compose pull && docker compose up -d`. The tables the feature needs are created at startup. Check `docker compose logs portal`: if passkeys are off, a line says why (`FORWARD_AUTH_UNTRUSTED_NETWORKS is empty`, `SECRET_KEY is the default or shorter than 32 characters`, `TRUSTED_PROXIES entry ... overlaps the guest networks`, an origin that isn't `https://`).
-4. Register each website in the admin page (**Protected applications**), copy the generated Traefik configuration, apply the OPNsense rules, and run the [manual checklist](manual-test-checklist.md).
+4. Register each website in the admin page under **Applications** (`/admin/apps`), copy the generated Traefik configuration, apply the OPNsense rules, and run the [manual checklist](manual-test-checklist.md).
 5. Optional, for Home Assistant notifications: install the matching version of the Home Assistant integration (its own repository); a passkey request then sends a notification that opens the admin page for that request.
 
 Elevated people are offered a passkey automatically after signing in to the Wi-Fi. Standard guests are not, and get `403` on passkey pages.
@@ -68,20 +68,21 @@ docker compose up -d portal
 
 | Situation | What happens | What you do |
 |---|---|---|
-| The guest has a second approved passkey | they sign in with it | nothing; revoke the lost one under People > Passkeys |
-| The guest lost their only passkey (new phone, no sync) | they can't sign in to verified websites, and **can't enroll a new one by themselves**: the portal knows they had one and says to contact you | **Reset passkeys** (People > the person > Passkeys). Enrollment opens again; their new request is marked as a replacement. Confirm who it is first, over a channel you start |
+| The guest has a second approved passkey | they sign in with it | nothing; revoke the lost one on their passkeys page (People > the person's **Passkeys** chip, `/admin/people/<uid>/passkeys`) |
+| The guest lost their only passkey (new phone, no sync) | they can't sign in to verified websites, and **can't enroll a new one by themselves**: the portal knows they had one and says to contact you | **Reset passkeys** (at the bottom of the same passkeys page). Enrollment opens again; their new request is marked as a replacement. Confirm who it is first, over a channel you start |
 | The guest forgot to ask, or the request expired (`PASSKEY_PENDING_TTL_SECONDS`) | no passkey | they ask again; approve it |
 | A passkey was stolen or you aren't sure | the thief still needs a registered device of that person | revoke that passkey (its sessions end at once) or reset all |
 
 **Reset passkeys** revokes every passkey and request of the person, ends all of their sessions, bumps their passkey generation and reopens enrollment. It needs an admin sign-in at most `ADMIN_SENSITIVE_REAUTH_SECONDS` old (default 15 minutes), and a confirmation. It leaves their contact, devices, Wi-Fi access, grants and ordinary elevated access untouched: a guest without a passkey keeps their Wi-Fi and the standard and elevated websites. Only verified websites are closed to them.
 
-Approving a request: use the page behind the notification, `/admin/passkeys/<id>`, or **Passkey requests** on the dashboard. The page shows the person, the kind of request (first, additional, replacement), the requesting device and whether it is their tracked phone, when that device first registered (with a warning if that was recent), the authenticator's reported details and the confirm code. The confirm code only ties the request to a screen. Call the contact's stored number, or speak to them in person, then approve.
+Approving a request: the dashboard's **Passkey requests** block (its badge counts pending passkey requests together with Wi-Fi approvals) has **Review and decide** and **Deny**; **Approve** is on the request page `/admin/passkeys/<id>`, which is also what the Home Assistant notification opens. The page shows the person, the kind of request (first, additional, replacement), the requesting device and whether it is their tracked phone, when that device first registered (with a warning if that was recent), the authenticator's reported details and the confirm code. The confirm code only ties the request to a screen. Call the contact's stored number, or speak to them in person, then approve.
 
 ## Logs
 
 - The portal's access log drops query strings for `/_guest_auth/`, `/auth/passkey` and `/passkeys` (they carry sign-in values).
 - Never enable header or cookie logging in Traefik, Home Assistant or any proxy on the path of a verified website; the session cookie would be written down.
 - Refused verified requests are logged as warnings with the reason (`forward auth: denied verified_elevated access to guest.home.example for 10.0.20.50 (mac ...): session_expired`), unless `FORWARD_AUTH_LOG_DENIALS=false`.
+- On a person's passkeys page the column **Decided or revoked by** shows who last changed a passkey's state. Revoking a passkey overwrites it with the revoking admin, so for a revoked passkey **the original approver is found in the History table of that page, or in the audit log** (`passkey_approved`).
 - Audit log (admin page): `passkey_requested`, `passkey_approved`, `passkey_denied`, `passkey_expired`, `passkey_cancelled`, `passkey_revoked`, `passkeys_reset`, `passkey_login`, `passkey_login_failed`, `passkey_stepup`, `passkey_counter_regression`, `app_created`, `app_updated`, `app_deleted`, `app_grant_added`, `app_grant_removed`, `app_session_started`, `app_session_revoked`. Entries name credentials by the portal's own handle, never a key, token or code.
 - Traefik's access log: see [traefik.md](traefik.md#logs).
 

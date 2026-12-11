@@ -41,21 +41,24 @@ guest browser ──▶ guest.home.example (Traefik, 443)
 
 A dedicated host name (`guest.home.example`) is the whole trick: Traefik forwards only HA Guest's own paths to Home Assistant, and nothing else of Home Assistant is reachable through this host. The "everything else is 404" part needs no router at all: a request that matches no router gets Traefik's own `404`.
 
-Register the application in the portal (**Protected applications**): host `guest.home.example`, policy **verified elevated**, audience **selected** (grant it to the people you choose), a short session lifetime, and a return prefix of `/guest` so that after signing in a guest lands on the dashboard. Then take the generated configuration and make two changes: the router rule, and the service.
+Register the application in the portal (**Applications**, `/admin/apps`): host `guest.home.example`, policy **verified elevated**, audience **selected** (grant it to the people you choose), a short session lifetime, and a return prefix of `/guest` so that after signing in a guest lands on the dashboard. Open its **Traefik configuration**, fill in the options (see [traefik.md](traefik.md#generator-options)) and copy the output. Then change **one thing**: the website router's rule, which the generator writes as `Host(...)` only. Replace it with the three HA Guest paths. Everything else (the sign-in router `guest-home-guest-auth` at priority 10000, the middleware `guest-home-verified-auth`, the allow list `guest-home-guest-allowlist`) stays as generated:
 
 ```yaml
 http:
   routers:
-    guest-home:                         # replace the generated rule with the three HA Guest paths
+    "guest-home":
       rule: >-
         Host(`guest.home.example`) &&
         (Path(`/guest`) || PathPrefix(`/api/ha_guest/`) || PathPrefix(`/ha_guest_static/`))
       entryPoints: ["websecure"]
-      middlewares: ["guest-home-guest-net-only", "guest-home-verified-auth"]
-      service: home-assistant
-      tls: {}
-    # guest-home-guest-auth: the generated callback router, unchanged (priority 10000)
+      middlewares: ["guest-home-guest-allowlist", "guest-home-verified-auth"]
+      service: "guest-home-backend"          # Home Assistant, e.g. http://192.168.1.30:8123
+      tls:
+        certResolver: "letsencrypt"
+    # "guest-home-guest-auth": the generated sign-in router, unchanged
 ```
+
+(The generator's own `path_prefix` option takes a single prefix, which is not enough for HA Guest; that is why the rule is edited by hand.)
 
 Notes:
 

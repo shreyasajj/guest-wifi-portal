@@ -1,111 +1,193 @@
 # Verified elevated access: Traefik
 
-Traefik is the only way a guest reaches a verified website, so this page is the part of the setup you can get wrong most easily. The admin page's **Protected applications** > **Traefik configuration** generator writes the configuration below for each application you register, with its own host name and settings filled in. Use it, and use this page to understand what it wrote and to check it. The examples here were written by hand from the same design; if you find a difference between them and the generator's output, trust the generator for your version and report the difference.
+Traefik is the only way a guest reaches a verified website, so this page is the part of the setup you can get wrong most easily. In the admin page, **Applications** (`/admin/apps`) lists your protected applications; each application's page (`/admin/apps/<id>`) has a **Traefik configuration** section that writes the configuration below for that application, as file-provider YAML and as Docker labels, with its own host name and settings, and shows its warnings. Use it, and use this page to understand and check what it wrote. The examples below are the generator's actual output for the example applications, with the options filled in as shown. The portal never applies the configuration; you copy it into your own Traefik setup.
 
-Examples use `guest.home.example` for the protected website (HA Guest, see [ha-guest.md](ha-guest.md)), `wifi.home.example` for the portal's guest host and `guest-wifi-portal:8080` as the portal's address inside Traefik's Docker network. The application id is `guest-home`. Replace all of them.
+Examples use `guest.home.example` for the protected website (HA Guest, see [ha-guest.md](ha-guest.md)), `wifi.home.example` for the portal's guest host, `guest-wifi-portal:8080` as the portal's address in Traefik's network, and `10.0.20.0/24` and `2001:db8:20::/64` as the guest networks (`FORWARD_AUTH_UNTRUSTED_NETWORKS`). Replace all of them.
 
-Versions: Traefik v3. The option names below were checked against the [v3 ForwardAuth reference](https://doc.traefik.io/traefik/reference/routing-configuration/http/middlewares/forwardauth/). Where the Traefik documentation and this page could not be reconciled, the text says "not verified".
+Versions: Traefik v3. The option names were checked against the [v3 ForwardAuth reference](https://doc.traefik.io/traefik/reference/routing-configuration/http/middlewares/forwardauth/). Where the Traefik documentation could not settle something, the text says "not verified".
 
 ## What you need
 
-For each verified website, three things:
+For each verified website, three things (the generator writes all of them):
 
-1. A **middleware** that asks the portal (`forwardAuth`).
-2. A **callback router** for `Host(guest.home.example) && PathPrefix(/_guest_auth/)`, pointing at the portal, with an explicit higher priority and **no authentication middleware**.
-3. The **website router** for the host, with the middlewares in this order: IP allow list, Authelia (only if you use it), then the verified middleware.
+1. A **middleware** that asks the portal (`forwardAuth`): `<app>-verified-auth`.
+2. A **sign-in router** `<app>-guest-auth` for `Host(guest.home.example) && PathPrefix(/_guest_auth/)`, pointing at the portal, with the explicit priority 10000 and **no sign-in middleware**.
+3. The **website router** `<app>` for the host, with the middlewares in this order: IP allow list `<app>-guest-allowlist`, then your Authelia middleware if you name one, then `<app>-verified-auth`.
 
-## File provider
+For a `standard` or `elevated` application the generator writes only the website router and the middleware, named `<app>-guest-access` (there is no sign-in router; those policies have no sign-in).
+
+## File provider: a verified application
+
+Output of the generator for application `guest-home` (policy verified elevated, no networks of its own, so the guest networks are used), options `entrypoint=websecure`, `cert_resolver=letsencrypt`, `portal_url=http://guest-wifi-portal:8080`, `backend_url=http://192.168.1.30:8123`:
 
 ```yaml
 http:
+  routers:
+    # Sign-in callback and start pages. Higher priority than the application's router, no sign-in middleware
+    # (it would loop), and it may sit behind the IP allowlist only.
+    "guest-home-guest-auth":
+      rule: "Host(`guest.home.example`) && PathPrefix(`/_guest_auth/`)"
+      priority: 10000
+      entryPoints:
+        - "websecure"
+      middlewares:
+        - "guest-home-guest-allowlist"
+      service: "guest-home-guest-portal"
+      tls:
+        certResolver: "letsencrypt"
+    "guest-home":
+      rule: "Host(`guest.home.example`)"
+      entryPoints:
+        - "websecure"
+      middlewares:
+        - "guest-home-guest-allowlist"
+        - "guest-home-verified-auth"
+      service: "guest-home-backend"
+      tls:
+        certResolver: "letsencrypt"
   middlewares:
-    # Only the guest networks (and nothing else) may even reach the website.
-    guest-home-guest-net-only:
-      ipAllowList:
-        sourceRange:
-          - "10.0.20.0/24"
-          - "2001:db8:20::/64"
-
-    guest-home-verified-auth:
+    "guest-home-verified-auth":
       forwardAuth:
         address: "http://guest-wifi-portal:8080/auth/verify?required_access=verified_elevated&app=guest-home"
         trustForwardHeader: false
         authRequestHeaders:
-          - Cookie
-          - Accept
-          - User-Agent
-          - Sec-Fetch-Mode
-          - Sec-Fetch-Dest
-          - Sec-Fetch-Site
+          - "Cookie"
+          - "Accept"
+          - "User-Agent"
+          - "Sec-Fetch-Mode"
+          - "Sec-Fetch-Dest"
+          - "Sec-Fetch-Site"
         authResponseHeaders:
-          - X-Guest-Access
-          - X-Guest-Name
-
-  routers:
-    # 1. The sign-in endpoints on the website's own host: straight to the portal, no auth middleware.
-    guest-home-guest-auth:
-      rule: "Host(`guest.home.example`) && PathPrefix(`/_guest_auth/`)"
-      entryPoints: ["websecure"]
-      priority: 10000
-      middlewares: ["guest-home-guest-net-only"]   # an allow list is fine here; the verified middleware is not
-      service: guest-wifi-portal
-      tls: {}
-
-    # 2. The website. Path rules, if you add any, must keep a priority below the router above.
-    guest-home:
-      rule: "Host(`guest.home.example`)"
-      entryPoints: ["websecure"]
-      middlewares:
-        - guest-home-guest-net-only
-        # - authelia                      # only if you chain Authelia, see authelia.md
-        - guest-home-verified-auth
-      service: home-assistant
-      tls: {}
-
+          - "X-Guest-Access"
+          - "X-Guest-Name"
+    "guest-home-guest-allowlist":
+      ipAllowList:
+        sourceRange:
+          - "10.0.20.0/24"
+          - "2001:db8:20::/64"
   services:
-    guest-wifi-portal:
+    "guest-home-guest-portal":
       loadBalancer:
-        servers: [{ url: "http://guest-wifi-portal:8080" }]
-    home-assistant:
+        servers:
+          - url: "http://guest-wifi-portal:8080"
+    "guest-home-backend":
       loadBalancer:
-        servers: [{ url: "http://192.168.1.30:8123" }]
+        servers:
+          - url: "http://192.168.1.30:8123"
 ```
 
-The same websites' routers listen only on `websecure`. Do not add a `web` (port 80) router for them, or redirect `web` to `websecure` at the entrypoint.
+(The generator's output also begins with two comment lines naming the application. Every value is written as a double-quoted string.) Two things the generator can't know and you adjust by hand:
+
+- The `guest-home-backend` service and the website router's rule. For HA Guest the router rule is narrowed to its three paths, see [ha-guest.md](ha-guest.md); the generator does that with the `path_prefix` option only for one prefix.
+- The website router's `entryPoints` is the HTTPS entry point only. Do not add a port-80 router for the same host, or redirect port 80 to HTTPS at the entry point.
+
+## File provider: an elevated application
+
+For application `media` (policy elevated, its own network `10.0.20.0/24`, backend `http://192.168.1.40:8096`) the output is:
+
+```yaml
+http:
+  routers:
+    "media":
+      rule: "Host(`media.home.example`)"
+      entryPoints:
+        - "websecure"
+      middlewares:
+        - "media-guest-allowlist"
+        - "media-guest-access"
+      service: "media-backend"
+      tls:
+        certResolver: "letsencrypt"
+  middlewares:
+    "media-guest-access":
+      forwardAuth:
+        address: "http://guest-wifi-portal:8080/auth/verify?required_access=elevated&app=media"
+        trustForwardHeader: false
+        authRequestHeaders:
+          - "Cookie"
+          - "Accept"
+          - "User-Agent"
+          - "Sec-Fetch-Mode"
+          - "Sec-Fetch-Dest"
+          - "Sec-Fetch-Site"
+        authResponseHeaders:
+          - "X-Guest-Access"
+          - "X-Guest-Name"
+    "media-guest-allowlist":
+      ipAllowList:
+        sourceRange:
+          - "10.0.20.0/24"
+  services:
+    "media-backend":
+      loadBalancer:
+        servers:
+          - url: "http://192.168.1.40:8096"
+```
+
+For standard and elevated applications the IP allow list is written only if the application lists networks of its own, and then it **restricts the website to those networks** (the LAN gets nothing). Without networks of its own, such an application has no allow list and clients outside the guest networks still pass without checks, as for any standard or elevated site.
 
 ## Docker labels
 
-Equivalent labels (declare the middleware once; attach it to the website's container):
+The same, as labels for the application's container (guest-home):
 
 ```yaml
-services:
-  portal:
-    labels:
-      - "traefik.enable=true"
-      - "traefik.http.middlewares.guest-home-guest-net-only.ipallowlist.sourcerange=10.0.20.0/24,2001:db8:20::/64"
-      - "traefik.http.middlewares.guest-home-verified-auth.forwardauth.address=http://guest-wifi-portal:8080/auth/verify?required_access=verified_elevated&app=guest-home"
-      - "traefik.http.middlewares.guest-home-verified-auth.forwardauth.trustForwardHeader=false"
-      - "traefik.http.middlewares.guest-home-verified-auth.forwardauth.authRequestHeaders=Cookie,Accept,User-Agent,Sec-Fetch-Mode,Sec-Fetch-Dest,Sec-Fetch-Site"
-      - "traefik.http.middlewares.guest-home-verified-auth.forwardauth.authResponseHeaders=X-Guest-Access,X-Guest-Name"
-      - "traefik.http.routers.guest-home-guest-auth.rule=Host(`guest.home.example`) && PathPrefix(`/_guest_auth/`)"
-      - "traefik.http.routers.guest-home-guest-auth.entrypoints=websecure"
-      - "traefik.http.routers.guest-home-guest-auth.priority=10000"
-      - "traefik.http.routers.guest-home-guest-auth.middlewares=guest-home-guest-net-only@docker"
-      - "traefik.http.routers.guest-home-guest-auth.tls=true"
-      - "traefik.http.routers.guest-home-guest-auth.service=guest-wifi-portal"
-      - "traefik.http.services.guest-wifi-portal.loadbalancer.server.port=8080"
+labels:
+  - "traefik.enable=true"
+  - "traefik.http.routers.guest-home-guest-auth.rule=Host(`guest.home.example`) && PathPrefix(`/_guest_auth/`)"
+  - "traefik.http.routers.guest-home-guest-auth.priority=10000"
+  - "traefik.http.routers.guest-home-guest-auth.entrypoints=websecure"
+  - "traefik.http.routers.guest-home-guest-auth.middlewares=guest-home-guest-allowlist"
+  - "traefik.http.routers.guest-home-guest-auth.service=guest-wifi-portal"
+  - "traefik.http.routers.guest-home-guest-auth.tls=true"
+  - "traefik.http.routers.guest-home-guest-auth.tls.certresolver=letsencrypt"
+  - "traefik.http.routers.guest-home.rule=Host(`guest.home.example`)"
+  - "traefik.http.routers.guest-home.entrypoints=websecure"
+  - "traefik.http.routers.guest-home.middlewares=guest-home-guest-allowlist,guest-home-verified-auth"
+  - "traefik.http.routers.guest-home.tls=true"
+  - "traefik.http.routers.guest-home.tls.certresolver=letsencrypt"
+  - "traefik.http.middlewares.guest-home-verified-auth.forwardauth.address=http://guest-wifi-portal:8080/auth/verify?required_access=verified_elevated&app=guest-home"
+  - "traefik.http.middlewares.guest-home-verified-auth.forwardauth.trustforwardheader=false"
+  - "traefik.http.middlewares.guest-home-verified-auth.forwardauth.authrequestheaders=Cookie,Accept,User-Agent,Sec-Fetch-Mode,Sec-Fetch-Dest,Sec-Fetch-Site"
+  - "traefik.http.middlewares.guest-home-verified-auth.forwardauth.authresponseheaders=X-Guest-Access,X-Guest-Name"
+  - "traefik.http.middlewares.guest-home-guest-allowlist.ipallowlist.sourcerange=10.0.20.0/24,2001:db8:20::/64"
 ```
 
-and on the backend's container (or a file-provider router, as above):
+Here the sign-in router's service is `guest-wifi-portal`, the **name of the portal's existing Traefik service** (the `portal_service` option), which you declare once, for example on the portal's own container (`traefik.http.services.guest-wifi-portal.loadbalancer.server.port=8080`). The website router has no `service` label: Traefik uses the container the labels are on, so put these labels on the application's container. The labels carry no `@docker` suffix; if you mix providers, add it to names that live in another provider. With the Docker provider keep `exposedByDefault=false`, so no container gets an automatic router that skips the middleware.
 
-```yaml
-      - "traefik.http.routers.guest-home.rule=Host(`guest.home.example`)"
-      - "traefik.http.routers.guest-home.entrypoints=websecure"
-      - "traefik.http.routers.guest-home.tls=true"
-      - "traefik.http.routers.guest-home.middlewares=guest-home-guest-net-only@docker,guest-home-verified-auth@docker"
-```
+## Generator options
 
-With the Docker provider keep `exposedByDefault=false`, so no container gets an automatic router that skips the middleware.
+The **Traefik configuration** view has these fields (as query or form parameters of the same names). Blank means the placeholder in the second column appears in the output, and the view lists the placeholders still in place.
+
+| Option | Placeholder if blank | What it is |
+|---|---|---|
+| `entrypoint` | `<entrypoint>` | name of your HTTPS entry point (`websecure`) |
+| `cert_resolver` | `<cert-resolver>` | your certificate resolver (`letsencrypt`) |
+| `portal_url` | `http://<portal-host>:<port>` | where Traefik reaches the portal: used in the middleware `address`, and as the portal service in the file provider |
+| `backend_url` | `http://<backend-host>:<port>` | the application's own backend, for the file provider's service |
+| `portal_service` | `<portal-service>` | name of the portal's existing Traefik service, used only by the Docker labels' sign-in router of a verified application |
+| `authelia_middleware` | none | name of your Authelia middleware, inserted after the allow list and before the portal check |
+| `allowlist_middleware` | none | name of an existing IP allow list middleware to use instead of the generated `<app>-guest-allowlist`; then none is generated, and it is also used on the sign-in router |
+| `path_prefix` | none | restricts the website router to `Host(...) && PathPrefix(<prefix>)`; not under `/_guest_auth/` |
+
+Names must be letters, digits, `_ . @ -`; URLs must be `http(s)://host[:port]` without a path; the prefix must be a path. A value that doesn't fit is refused with an error, not written into the output.
+
+## Warnings the generator can show
+
+| Warning (in short) | What to do |
+|---|---|
+| the application is disabled | the portal denies every request for it until you enable it |
+| the host name is the portal's own guest or admin host | use a separate host name; the portal refuses it as an application host anyway |
+| ignored networks that are not valid CIDRs | fix the application's network list |
+| (verified) no guest networks configured, `FORWARD_AUTH_UNTRUSTED_NETWORKS` empty | set it; verified access is denied for everyone, and no allow list can be generated |
+| (verified) `PUBLIC_GUEST_URL` is not https | browsers only offer passkeys on https pages; fix the URL |
+| (verified) passkeys are disabled, with the reasons | fix them (README, "Turn it on") |
+| (verified) make the entry point HTTPS and forward `X-Forwarded-Proto` | always shown: the portal answers `403` "misconfigured" if the request did not arrive over https |
+| (standard or elevated) clients outside the guest networks pass without any check, so "Selected people" restricts guests only | add an `ipAllowList` if the website must stay LAN-only |
+| `TRUSTED_PROXIES` is empty | the portal can't trust Traefik's headers and every check fails; set it |
+| `path_prefix` given: only paths under it are routed through the check | other paths on the host are not protected by this router |
+| `authelia_middleware` given | Authelia runs before the portal check; the sign-in router is deliberately not behind Authelia |
+| `allowlist_middleware` given | it is used on the sign-in router too; make sure it admits the guest networks |
+| placeholders still in place | replace them (the list is shown) |
 
 ## Why each option is set that way
 
@@ -126,7 +208,7 @@ If Traefik can't reach the portal at all, the request fails and the website is n
 
 Traefik sorts routers by priority. Without an explicit priority a router's priority is the length of its rule; a router with an explicit priority overrides that, and `0` is ignored ([routing rules and priority](https://doc.traefik.io/traefik/reference/routing-configuration/http/routing/rules-and-priority/)).
 
-The callback router (`PathPrefix(/_guest_auth/)`) must win over the website router for the same host. By default its longer rule would already win, but the generator and the examples set an **explicit high priority (10000)**, so an added path rule or a long website rule can't take it over. If the website router ever catches `/_guest_auth/*`, the sign-in request goes through the verified middleware, is refused, redirected to `/_guest_auth/start`, and loops.
+The sign-in router (`PathPrefix(/_guest_auth/)`) must win over the website router for the same host. By default its longer rule would already win, but the generator and the examples set an **explicit high priority (10000)**, so an added path rule or a long website rule can't take it over. If the website router ever catches `/_guest_auth/*`, the sign-in request goes through the verified middleware, is refused, redirected to `/_guest_auth/start`, and loops.
 
 Rules about priorities:
 

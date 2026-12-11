@@ -79,10 +79,10 @@ Use a test dashboard: an `input_boolean`, a light, nothing else. Details in [ha-
 48. [ ] **Idle expiry.** Wait past the idle time with the page closed; reload. Expected: redirected to sign in again.
 49. [ ] **Absolute expiry.** Keep using the dashboard past the absolute lifetime. Expected: a background call returns `401` (the page shows an error), a reload prompts for sign-in.
 50. [ ] **Sign out.** `https://guest.home.example/_guest_auth/logout` > Sign out. Expected: the next request needs a sign-in.
-51. [ ] **Admin revokes a session.** Admin page > Alice > Sessions > revoke. Expected: Alice's next request redirects/`401`s at once.
+51. [ ] **Admin revokes a session.** Admin page > People > Alice's **Passkeys** chip > **Application sessions** > revoke (or the application's **Signed-in sessions** at `/admin/apps/<id>`). Expected: Alice's next request redirects/`401`s at once.
 52. [ ] **Revoke all sessions** on the application: every signed-in guest needs to sign in again.
 53. [ ] **Revoke a passkey** (the one that signed in): its sessions end at once.
-54. [ ] **Reset passkeys** for Alice (needs a recent admin sign-in; try with an old one and see it ask): passkeys and sessions end; Alice keeps her Wi-Fi and her standard and elevated websites; Alice can request a new passkey, shown as a replacement.
+54. [ ] **Reset passkeys** for Alice (on `/admin/people/<uid>/passkeys`; needs an admin sign-in at most `ADMIN_SENSITIVE_REAUTH_SECONDS` old: with an older one the page sends you to sign in again and changes nothing): passkeys and sessions end; Alice keeps her Wi-Fi and her standard and elevated websites; Alice can request a new passkey, shown as a replacement.
 55. [ ] **Block Alice / lower her to standard**: the next verified request is `403`. Unblock/re-elevate: her old sessions do **not** come back; she signs in again.
 56. [ ] **Remove her grant** or **disable the application**: `403` on the next request.
 57. [ ] **Open stream.** With the dashboard open (the live stream running), revoke the session. Note how long until the dashboard stops updating (expected: up to about 5 minutes for HA Guest). The page must ask to sign in on the next reload, and a request made after the revoke is refused. This documents the open-connection limit; it is not a pass/fail.
@@ -96,7 +96,7 @@ Use a test dashboard: an `input_boolean`, a light, nothing else. Details in [ha-
 60. [ ] Opening it (on the LAN or over your VPN) shows `/admin/passkeys/<id>`, after an admin sign-in if needed; it works only from `ADMIN_ALLOWED_NETWORKS`.
 61. [ ] The notification has **no** Approve or Deny buttons; nothing in Home Assistant (a service, an event) approves or denies a passkey.
 62. [ ] Approve or deny in the admin page: the notification disappears from the phone.
-63. [ ] The passkey events (requested, approved, denied, expired, cancelled, revoked, reset) appear in Home Assistant (Developer tools > Events), for automations; check their exact names in that integration's README.
+63. [ ] These events appear in Home Assistant (Developer tools > Events), for automations: `guest_wifi_passkey_requested`, `guest_wifi_passkey_approved`, `guest_wifi_passkey_denied`, `guest_wifi_passkey_expired`, `guest_wifi_passkey_cancelled`, `guest_wifi_passkey_revoked`, `guest_wifi_passkeys_reset`, `guest_wifi_app_session_started`, `guest_wifi_app_session_revoked`.
 
 ## Record
 

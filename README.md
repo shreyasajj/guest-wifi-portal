@@ -540,17 +540,17 @@ What it does **not** do (read this before you protect door locks with it):
 
    While passkeys are off, passkey pages say "not available", no guest is offered a passkey, and every verified website answers `503`. Nothing is let through.
 2. Restart the portal. The new tables are created at startup; nothing existing changes.
-3. In the admin page open **Protected applications**, add the website (a host name such as `guest.home.example`, policy **verified elevated**, who may use it, session lifetimes) and copy its **Traefik configuration** into Traefik. Follow [docs/verified-access/traefik.md](docs/verified-access/traefik.md).
+3. In the admin page open **Applications** (`/admin/apps`, also called Protected applications), add the website (a host name such as `guest.home.example`, policy **verified elevated**, who may use it, session lifetimes) and copy its **Traefik configuration** into Traefik. Follow [docs/verified-access/traefik.md](docs/verified-access/traefik.md).
 4. Close every other way to the backend: [docs/verified-access/opnsense.md](docs/verified-access/opnsense.md).
 5. Run [docs/verified-access/manual-test-checklist.md](docs/verified-access/manual-test-checklist.md) from a guest device before you trust it. Code can't see your firewall or your Traefik; only a test from the guest network can.
 
 ### Approving a passkey
 
-Every passkey is approved by you, in the portal's admin page, and nowhere else. A pending request shows on the dashboard (**Passkey requests**) and at `/admin/passkeys/<id>`. Home Assistant only sends a notification that opens that page; there is no approve or deny action in the notification, in a service or in the API.
+Every passkey is approved by you, in the portal's admin page, and nowhere else. A pending request shows on the dashboard under **Passkey requests** (and the badge in the navigation counts it together with the waiting Wi-Fi approvals), with **Review and decide** and **Deny**. **Approve** is on the request page at `/admin/passkeys/<id>`, where the confirm code, the requesting device and the warnings are shown. Home Assistant only sends a notification that opens that page; there is no approve or deny action in the notification, in a service or in the API.
 
 The six-digit **confirm code** the guest sees only ties the request to the screen it came from. It proves nothing about who is holding that screen. Before you approve, confirm with the person over a channel **you** start: in person, or a call to the number stored in their contact. A request from a device that registered less than `PASSKEY_NEW_DEVICE_WARNING_SECONDS` earlier is flagged.
 
-A guest who loses every passkey cannot enroll again by themselves. Use **Reset passkeys** on their People entry; they keep their Wi-Fi and ordinary elevated access meanwhile. More in [docs/verified-access/operations.md](docs/verified-access/operations.md).
+A guest who loses every passkey cannot enroll again by themselves. Use **Reset passkeys** on their passkeys page (**People** > the person's **Passkeys** chip, `/admin/people/<uid>/passkeys`, which also lists their passkeys, application sessions and history); it asks for a confirmation and for an admin sign-in at most `ADMIN_SENSITIVE_REAUTH_SECONDS` old, and redirects you to sign in again if yours is older. They keep their Wi-Fi and ordinary elevated access meanwhile. More in [docs/verified-access/operations.md](docs/verified-access/operations.md).
 
 ### Guides
 
@@ -589,7 +589,7 @@ All are optional; the defaults are in [.env.example](.env.example).
 | `APP_SESSION_IDLE_SECONDS` | `1800` | default for new websites: a session ends after this long without a request (30 minutes) |
 | `ADMIN_SENSITIVE_REAUTH_SECONDS` | `900` | **Reset passkeys** needs an admin sign-in at most this old; `0` = off |
 
-Each website can override both session lifetimes and add a re-authentication interval (`reauth_seconds`, `0` = off) in **Protected applications**. The bounds are enforced there: idle at least 120 s, absolute from the idle time up to 30 days, re-authentication `0` or 60 s up to the absolute lifetime. A lock deserves a lifetime of minutes to an hour, not eight hours.
+Each website can override both session lifetimes and add a re-authentication interval (`reauth_seconds`, `0` = off) on its page under **Applications** (`/admin/apps/<id>`, which also has **Who may use it**, **Signed-in sessions** and **Traefik configuration**). The bounds are enforced there: idle at least 120 s, absolute from the idle time up to 30 days, re-authentication `0` or 60 s up to the absolute lifetime. A lock deserves a lifetime of minutes to an hour, not eight hours.
 
 The portal keeps `?tx=`, `?code=` and similar sign-in values out of its own web server access log for `/_guest_auth/`, `/auth/passkey` and `/passkeys`. Your proxies' access logs are yours to check; see [operations](docs/verified-access/operations.md#logs).
 
@@ -857,7 +857,7 @@ Bearer-token auth (`API_TOKENS`, entries plain or [hashed](#api-tokens-keep-only
 |---|---|---|
 | GET | `/api/status` | counts |
 | GET | `/api/token` | `{"can_change_access": true \| false}`: whether the caller's token is in `API_ACCESS_ADMIN_TOKENS` |
-| GET | `/api/snapshot` | live status, people and devices (blocked entries omitted), unidentified and pending approvals, and `auto_approve` (same as below) |
+| GET | `/api/snapshot` | live status, people and devices (blocked entries omitted), unidentified and pending approvals, `auto_approve` (same as below), and `passkeys`: `{"pending": [...]}` with the pending passkey requests in the shape of `/api/passkeys` |
 | GET | `/api/people`, `/api/devices`, `/api/unidentified`, `/api/approvals?status=pending`, `/api/audit` | lists |
 | POST | `/api/approvals/{id}/approve` | body `{"save_birthday": true, "contact_uid": "optional"}`; `409` if already resolved. For a `new_contact` request `save_birthday` must be true (`422` otherwise); `502` with an error reference if the contact couldn't be created (the request stays pending) |
 | POST | `/api/approvals/{id}/deny` | |
@@ -869,11 +869,23 @@ Bearer-token auth (`API_TOKENS`, entries plain or [hashed](#api-tokens-keep-only
 | POST | `/api/people/{uid}/block`, `/api/people/{uid}/unblock` | persistent person block / lift person block; `/revoke` remains an alias for `/block` |
 | GET | `/api/people?access_level=elevated`, `/api/people/{uid}/access` | access level of people (also in every person and device payload) |
 | PUT | `/api/people/{uid}/access` | body `{"access_level": "standard" \| "elevated"}`. Needs a token from `API_ACCESS_ADMIN_TOKENS` (`403` for `API_TOKENS`) |
+| GET | `/api/passkeys?status=pending` | passkey requests, read-only. `status` is `pending` (default; only requests not past their deadline, oldest first), `approved`, `denied`, `expired`, `cancelled` or `revoked` (the latest 200; anything else is `422`). Each entry: `id`, `person_uid`, `person_name`, `credential_name`, `kind` (`first`, `additional`, `replacement`), `status`, `created_at`, `expires_at`, `admin_url` (`PUBLIC_ADMIN_URL/admin/passkeys/<id>`, or empty when `PUBLIC_ADMIN_URL` is unset). Never the confirm code, the credential id or the key |
 | GET | `/api/events` | Server-Sent Events. Send `Last-Event-ID` (or `?since=`) to replay missed events. |
 
 Approval payloads (`/api/approvals`, `approval_requested`, `approval_resolved`) carry `kind`: `birthday` (a contact without a birthday) or `new_contact` (a number that isn't in your contacts), plus `entered_phone` and `entered_name` for `new_contact` (null otherwise). `decided_by` is `admin_ui`, `home_assistant`, `system` (expired) or `auto_approve`.
 
-Event types: `approval_requested`, `approval_resolved`, `auto_approve_changed` (payload: the auto-approve state), `new_device`, `device_online`, `device_offline`, `device_updated`, `device_revoked`, `person_home`, `person_away`, `person_revoked`, `person_unblocked`, `person_removed`, `person_access_changed`, `unidentified_device`.
+**Passkeys have no write route in the API.** No API route can approve, deny, revoke or reset a passkey, or change an application, a grant or a session; that happens only in the admin page, and Home Assistant only gets notified. (Blocking a person through `POST /api/people/{uid}/block`, or lowering their level, does cancel their pending passkey requests and end their application sessions, because a blocked or standard person is not eligible; the same applies in the admin page.)
+
+Event types: `approval_requested`, `approval_resolved`, `auto_approve_changed` (payload: the auto-approve state), `new_device`, `device_online`, `device_offline`, `device_updated`, `device_revoked`, `person_home`, `person_away`, `person_revoked`, `person_unblocked`, `person_removed`, `person_access_changed`, `unidentified_device`, and for passkeys and protected applications:
+
+| Event | Data |
+|---|---|
+| `passkey_requested` | `id`, `person_uid`, `person_name`, `credential_name`, `kind`, `created_at`, `expires_at`, `device_hint`, `admin_url` |
+| `passkey_approved`, `passkey_denied`, `passkey_expired`, `passkey_cancelled`, `passkey_revoked` | `id`, `person_uid`, `person_name`, `credential_name`, `kind`, `status`, `decided_by` (an admin name, or `system` for expiry) |
+| `passkeys_reset` | `person_uid`, `person_name`, `revoked` (number of passkeys), `decided_by` |
+| `app_session_started`, `app_session_revoked` | `id` (the session handle), `app_id`, `person_uid`, `person_name`, `reason` (`signed_in` when started; when revoked: `signed_out`, `rotated`, `revoked`, `revoke_all`, `grant_removed`, `app_deleted`, `device_changed`, `passkey_revoked`, `passkeys_reset`, `person_disqualified` or `person_removed`) |
+
+Passkey events never carry the confirm code, and a reset also sends one `passkey_revoked` per revoked passkey so a notification can be cleared. These events are for notifications and automations only; none of them resolves anything.
 
 Traefik only (from `TRUSTED_PROXIES`): `/auth/verify[?required_access=standard|elevated]`. See [Traefik ForwardAuth](#traefik-forwardauth-standard-and-elevated-access).
 
