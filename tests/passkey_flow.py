@@ -4,11 +4,14 @@ the FastAPI test client."""
 
 from __future__ import annotations
 
+import base64
+import json
 import re
 from dataclasses import dataclass, field
 from urllib.parse import parse_qs, urlsplit
 
 from fastapi.testclient import TestClient
+from itsdangerous import TimestampSigner
 
 from app.matching import Contact
 from app.models import AccessLevel, DeviceType, Person
@@ -153,3 +156,47 @@ class Flow:
         verified = self.ceremony(self.tx_from(start))
         assert verified.status_code == 200, verified.text
         return self.get(verified.json()["redirect"])
+
+    # ------------------------------------------------------------ the guest's own passkeys (/passkeys*)
+    def session_data(self) -> dict:
+        """What this browser's gw_session cookie carries."""
+        raw = self.browser.cookies.get("gw_session", domain=GUEST_HOST)
+        return json.loads(base64.b64decode(raw.split(".")[0])) if raw else {}
+
+    def set_session(self, **data) -> None:
+        """Replace keys in this browser's gw_session cookie (signed like the session middleware does)."""
+        merged = {**self.session_data(), **data}
+        signer = TimestampSigner(self.app.state.services.settings.secret_key)
+        value = signer.sign(base64.b64encode(json.dumps(merged).encode())).decode()
+        self.browser.cookies.set("gw_session", value, domain=GUEST_HOST)
+
+    def token(self) -> str:
+        """This browser's CSRF token (seeded into the session when no page has issued one yet)."""
+        if "csrf" not in self.session_data():
+            self.set_session(csrf="t" * 24)
+        return self.session_data()["csrf"]
+
+    def manage(self, tx=None):
+        return self.get(f"https://{GUEST_HOST}/passkeys", params={"tx": tx} if tx else None)
+
+    def post(self, path, body=None):
+        return self.post_json(path, body or {}, self.token())
+
+    def register(self, *, tx=None, name=None, auth=None, **create):
+        """options + create() + verify. Returns the verify response (or the refused options response)."""
+        options = self.post("/passkeys/register/options", {"tx": tx})
+        if options.status_code != 200:
+            return options
+        body = options.json()
+        response = (auth or self.auth).create(body["options"], **create)
+        return self.post(
+            "/passkeys/register/verify", {"tx": tx, "challenge_id": body["challenge_id"], "response": response, "name": name}
+        )
+
+    def stepup(self, **get):
+        options = self.post("/passkeys/auth/options")
+        if options.status_code != 200:
+            return options
+        body = options.json()
+        response = self.auth.get(body["options"], **get)
+        return self.post("/passkeys/auth/verify", {"challenge_id": body["challenge_id"], "response": response})
