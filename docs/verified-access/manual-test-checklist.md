@@ -87,16 +87,17 @@ Use a test dashboard: an `input_boolean`, a light, nothing else. Details in [ha-
 56. [ ] **Remove her grant** or **disable the application**: `403` on the next request.
 57. [ ] **Open stream.** With the dashboard open (the live stream running), revoke the session. Note how long until the dashboard stops updating (expected: up to about 5 minutes for HA Guest). The page must ask to sign in on the next reload, and a request made after the revoke is refused. This documents the open-connection limit; it is not a pass/fail.
 58. [ ] **Backups.** Make a backup as in [operations.md](operations.md#back-up), restore it on a test copy, and check you can sign in.
+59. [ ] **Upgrade keeps the data.** Before the first start of this version: stop the portal, copy the production database (`/data/portal.db` and its `-wal`/`-shm` files) to a test directory, and start the new image against the copy (a second container with the copy mounted at `/data`, on another port, with workers off: `WORKERS_ENABLED=false`). Expected: it starts without errors; the admin page lists the same people, devices, pending approvals, settings and audit log as before; `/auth/verify` gives the same answers for a few known devices (standard, elevated, blocked); the passkey and application pages are empty. Restart it once more: nothing changes. Only then start the new image on the real database. *Also checked automatically (`tests/unit/test_upgrade.py`) with a database in the previous release's schema.*
 
 ## G. Home Assistant notification opens the admin page
 
 (Requires the Home Assistant integration for passkey notifications.)
 
-59. [ ] A guest requests a passkey. Expected: a notification arrives on the configured phone with the person's name, the kind, and a single action that opens the admin page for that request.
-60. [ ] Opening it (on the LAN or over your VPN) shows `/admin/passkeys/<id>`, after an admin sign-in if needed; it works only from `ADMIN_ALLOWED_NETWORKS`.
-61. [ ] The notification has **no** Approve or Deny buttons; nothing in Home Assistant (a service, an event) approves or denies a passkey.
-62. [ ] Approve or deny in the admin page: the notification disappears from the phone.
-63. [ ] These events appear in Home Assistant (Developer tools > Events), for automations: `guest_wifi_passkey_requested`, `guest_wifi_passkey_approved`, `guest_wifi_passkey_denied`, `guest_wifi_passkey_expired`, `guest_wifi_passkey_cancelled`, `guest_wifi_passkey_revoked`, `guest_wifi_passkeys_reset`, `guest_wifi_app_session_started`, `guest_wifi_app_session_revoked`.
+60. [ ] A guest requests a passkey. Expected: a notification arrives on the configured phone with the person's name, the kind, and a single action that opens the admin page for that request.
+61. [ ] Opening it (on the LAN or over your VPN) shows `/admin/passkeys/<id>`, after an admin sign-in if needed; it works only from `ADMIN_ALLOWED_NETWORKS`.
+62. [ ] The notification has **no** Approve or Deny buttons; nothing in Home Assistant (a service, an event) approves or denies a passkey.
+63. [ ] Approve or deny in the admin page: the notification disappears from the phone.
+64. [ ] These events appear in Home Assistant (Developer tools > Events), for automations: `guest_wifi_passkey_requested`, `guest_wifi_passkey_approved`, `guest_wifi_passkey_denied`, `guest_wifi_passkey_expired`, `guest_wifi_passkey_cancelled`, `guest_wifi_passkey_revoked`, `guest_wifi_passkeys_reset`, `guest_wifi_app_session_started`, `guest_wifi_app_session_revoked`.
 
 ## Record
 
