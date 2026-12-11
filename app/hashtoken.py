@@ -1,4 +1,4 @@
-"""Make an API token and its hash for API_TOKENS / API_ACCESS_ADMIN_TOKENS.
+"""Make an API token and its hash for API_TOKENS / API_ACCESS_ADMIN_TOKENS / GUEST_LOOKUP_TOKENS.
 
 Usage: python -m app.hashtoken            (new random token)
        python -m app.hashtoken <token>    (hash a token you already have)
