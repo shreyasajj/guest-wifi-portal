@@ -7,6 +7,7 @@ import uuid
 from datetime import UTC, datetime
 from enum import Enum
 
+from sqlalchemy import UniqueConstraint
 from sqlmodel import Field, SQLModel
 
 
@@ -289,3 +290,104 @@ class WebAuthnChallenge(SQLModel, table=True):
     created_at: datetime = Field(default_factory=utcnow)
     expires_at: datetime
     consumed_at: datetime | None = None
+
+
+# --------------------------------------------------------- protected applications
+class AppPolicy(str, Enum):
+    standard = "standard"
+    elevated = "elevated"
+    verified_elevated = "verified_elevated"  # elevated plus an application session from a passkey sign-in
+
+
+class AppAudience(str, Enum):
+    all = "all"  # everyone meeting the policy
+    selected = "selected"  # only people with an AppGrant
+
+
+class TransactionStatus(str, Enum):
+    started = "started"
+    authenticated = "authenticated"
+    completed = "completed"
+    cancelled = "cancelled"
+
+
+class ProtectedApp(SQLModel, table=True):
+    __tablename__ = "protected_app"
+
+    app_id: str = Field(primary_key=True)  # slug, used in the middleware's `app=`
+    name: str = ""
+    description: str = ""
+    icon: str = ""
+    hostname: str = Field(unique=True)  # lower-case public host, no scheme or port
+    policy: str = AppPolicy.verified_elevated.value
+    enabled: bool = True
+    audience: str = AppAudience.all.value
+    return_prefixes_json: str = '["/"]'
+    session_absolute_seconds: int = 28800
+    session_idle_seconds: int = 1800
+    reauth_seconds: int = 0  # 0 = off
+    allowed_networks: str = ""  # comma list of CIDRs inside the guest networks; empty = the guest networks
+    generation: int = 0  # bumped to end every session of the application at once
+    created_at: datetime = Field(default_factory=utcnow)
+    updated_at: datetime = Field(default_factory=utcnow)
+
+    @property
+    def return_prefixes(self) -> list[str]:
+        return json.loads(self.return_prefixes_json or "[]")
+
+
+class AppGrant(SQLModel, table=True):
+    __tablename__ = "app_grant"
+    __table_args__ = (UniqueConstraint("app_id", "person_uid"),)
+
+    id: int | None = Field(default=None, primary_key=True)
+    app_id: str = Field(index=True, foreign_key="protected_app.app_id")
+    person_uid: str = Field(index=True, foreign_key="person.contact_uid")
+    granted_at: datetime = Field(default_factory=utcnow)
+    granted_by: str = ""
+
+
+class AuthTransaction(SQLModel, table=True):
+    """One sign-in attempt for an application. Only hashes of the state cookie and the code are stored."""
+
+    __tablename__ = "auth_transaction"
+
+    id: str = Field(primary_key=True)  # random, travels in URLs
+    app_id: str = Field(index=True, foreign_key="protected_app.app_id")
+    binding: str  # sha256 hex of the state cookie set on the application host
+    return_to: str = "/"
+    start_person_uid: str | None = Field(default=None, index=True)  # the device's person at /_guest_auth/start
+    client_ip: str | None = Field(default=None, index=True)
+    # filled in when the passkey ceremony succeeds
+    person_uid: str | None = Field(default=None, index=True)
+    credential_pk: str | None = Field(default=None, foreign_key="passkey_credential.id")
+    generation: int | None = None
+    mac: str | None = None
+    code_hash: str | None = None
+    code_expires_at: datetime | None = None
+    code_consumed_at: datetime | None = None
+    created_at: datetime = Field(default_factory=utcnow, index=True)
+    expires_at: datetime
+    authenticated_at: datetime | None = None
+    status: str = Field(default=TransactionStatus.started.value, index=True)
+
+
+class AppSession(SQLModel, table=True):
+    __tablename__ = "app_session"
+
+    id: str = Field(default_factory=lambda: uuid.uuid4().hex, primary_key=True)  # handle for the admin UI
+    token_hash: str = Field(unique=True)  # sha256 hex of the cookie value; the token is never stored
+    app_id: str = Field(index=True, foreign_key="protected_app.app_id")
+    app_generation: int = 0
+    person_uid: str = Field(index=True, foreign_key="person.contact_uid")
+    generation: int = 0
+    credential_pk: str = Field(index=True, foreign_key="passkey_credential.id")
+    created_at: datetime = Field(default_factory=utcnow)
+    authenticated_at: datetime = Field(default_factory=utcnow)
+    last_seen_at: datetime = Field(default_factory=utcnow)
+    expires_at: datetime
+    revoked_at: datetime | None = Field(default=None, index=True)
+    revoke_reason: str | None = None
+    created_ip: str | None = None
+    created_mac: str | None = Field(default=None, index=True)
+    user_agent: str | None = None

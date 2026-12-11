@@ -554,7 +554,7 @@ def approved_again(svc, session, person):
 
 def test_revoke_without_hook_set(svc, session, maya, auth):
     cred = approved(svc, session, maya, auth)
-    assert svc.on_sessions_revoke is None
+    svc.on_sessions_revoke = None  # build_services sets the protected application service's hook
     assert svc.revoke(session, cred.id, actor="a", reason="x").status == "revoked"
 
 

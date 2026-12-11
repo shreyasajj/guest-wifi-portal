@@ -332,6 +332,16 @@ class WorkerRunner:
         with session_scope() as session:
             self.s.approvals.expire_due(session)
 
+    async def passkey_tick(self) -> None:
+        """Pending passkeys past their deadline expire; old challenges, sign-in transactions and dead
+        application sessions are deleted."""
+        set_step("Expire pending passkeys")
+        with session_scope() as session:
+            self.s.passkeys.expire_due(session)
+        set_step("Delete old sign-in transactions and sessions")
+        with session_scope() as session:
+            self.s.protected.cleanup(session)
+
     async def housekeeping_tick(self) -> None:
         set_step("Expire stale device access")
         await run_mac_expiry(self.s)
@@ -364,6 +374,7 @@ class WorkerRunner:
             asyncio.create_task(self._loop("presence", st.presence_poll_seconds, self.presence_tick)),
             asyncio.create_task(self._loop("reconciler", st.reconcile_seconds, lambda: run_reconcile(self.s))),
             asyncio.create_task(self._loop("approval-expiry", st.approval_expiry_check_seconds, self.expiry_tick)),
+            asyncio.create_task(self._loop("passkey-expiry", st.passkey_expiry_check_seconds, self.passkey_tick)),
             asyncio.create_task(self._loop("housekeeping", 3600, self.housekeeping_tick)),
         ]
 
