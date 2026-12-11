@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import re
 import sqlite3
-from urllib.parse import unquote
 
 import pytest
 from fastapi.testclient import TestClient
@@ -15,7 +14,7 @@ from app.forwardauth import InvalidRequiredAccess, parse_required_access
 from app.matching import Contact
 from app.models import AccessLevel, AuditLog, Device, DeviceType, Event, Person, UnidentifiedDevice
 from app.opnsense import OPNsenseClient
-from app.routes.forwardauth import name_header
+from app.routes.forwardauth import NAME_LIMIT, clean_name
 from app.workers import run_reconcile
 
 from ..conftest import ADMIN_IP, GUEST_IP, GUEST_MAC, PROXY_IP, TOKEN
@@ -557,57 +556,39 @@ async def test_api_access_level_of_unknown_person(app, services, ha):
         assert client.put("/api/people/nobody/access", json={"access_level": "elevated"}).status_code == 404
 
 
-# ------------------------------------------------------- the person's name
-def name_of(client, path=STANDARD, ip=GUEST_IP):
+# --------------------------------------------- verify says nothing about the person
+PERSON_HEADERS = ("x-guest-access", "x-guest-name")
+
+
+def answer(client, path=STANDARD, ip=GUEST_IP):
     r = client.get(path, headers={"X-Forwarded-For": ip})
-    return r.status_code, r.headers.get_list("x-guest-name")
+    return r.status_code, r.text, [h for h in PERSON_HEADERS if h in r.headers]
 
 
-async def test_allowed_device_gets_its_owners_name(traefik, services, session):
+async def test_allowed_answers_carry_neither_level_nor_name(traefik, services, session):
     await register(services, session)
-    assert name_of(traefik) == (200, ["Maya%20Chen"])
+    assert answer(traefik) == (200, "ok", [])  # standard
     set_level(services, session, MAYA.uid, "elevated")
-    assert name_of(traefik, ELEVATED) == (200, ["Maya%20Chen"])
+    assert answer(traefik) == (200, "ok", [])
+    assert answer(traefik, ELEVATED) == (200, "ok", [])
+    assert answer(traefik, ip="192.168.1.10") == (200, "ok", [])  # outside the untrusted networks
+    assert answer(traefik, ELEVATED, ip="192.168.1.10") == (200, "ok", [])
+    session.add(Device(mac=OTHER_MAC, person_uid=None))
+    session.commit()
+    assert answer(traefik, ip=OTHER_IP) == (200, "ok", [])  # device without owner
 
 
-async def test_no_name_on_a_denial_or_outside_the_untrusted_networks(traefik, services, session, opn):
-    assert name_of(traefik) == (403, [])  # unknown device
+async def test_denials_carry_neither_level_nor_name(traefik, services, session, opn):
+    assert answer(traefik)[::2] == (403, [])  # unknown device
     await register(services, session)
-    assert name_of(traefik, ELEVATED) == (403, [])  # registered, but not enough access
-    assert name_of(traefik, ip="192.168.1.10") == (200, [])  # LAN: no device was looked up
+    assert answer(traefik, ELEVATED)[::2] == (403, [])  # registered, but not enough access
     opn.fail_next = 500
-    assert name_of(traefik) == (503, [])
+    assert answer(traefik)[::2] == (503, [])
 
 
-async def test_revoked_or_blocked_device_loses_its_name(traefik, with_blocks, session):
-    device = await register(with_blocks, session)
-    await register(with_blocks, session, OTHER_MAC, DeviceType.other)
-    assert name_of(traefik) == (200, ["Maya%20Chen"])
-    await with_blocks.devices.revoke_device(session, device, actor="admin")
-    assert name_of(traefik) == (403, [])
-    other = session.exec(select(Device).where(Device.mac == OTHER_MAC)).one()
-    await with_blocks.devices.block_device(session, other, actor="admin")
-    assert name_of(traefik, ip=OTHER_IP) == (403, [])
-
-
-async def test_device_without_owner_or_name_gets_no_name(traefik, services, session):
-    session.add(Device(mac=GUEST_MAC, person_uid=None, nickname="Maya's Phone"))
-    session.add(Person(contact_uid="blank", display_name="  "))
-    session.commit()
-    session.add(Device(mac=OTHER_MAC, person_uid="blank", hostname="maya-iphone"))
-    session.commit()
-    assert name_of(traefik) == (200, [])  # never the device's own nickname or host name
-    assert name_of(traefik, ip=OTHER_IP) == (200, [])
-
-
-async def test_name_is_percent_encoded_utf8_and_bounded(traefik, services, session):
-    await register(services, session, contact=Contact("u9", "Zoë  \n\u202e<b>Chen</b> " + "x" * 200, ["+14155550123"], []))
-    status, [value] = name_of(traefik)
-    assert status == 200 and re.fullmatch(r"(?:[A-Za-z0-9._~-]|%[0-9A-F]{2})+", value)
-    name = unquote(value)
-    assert name.startswith("Zoë \u202e<b>Chen</b> x") and len(name) == 100
-
-
-def test_name_header_helper():
-    assert name_header("Maya Chen") == {"X-Guest-Name": "Maya%20Chen"}
-    assert name_header(None) == name_header("") == name_header(" \t\n") == {}
+def test_clean_name():
+    assert clean_name("Maya Chen") == "Maya Chen"
+    assert clean_name("  Zoë \n\t Chen ") == "Zoë Chen"
+    assert clean_name(None) is None and clean_name("") is None and clean_name(" \t\n") is None
+    assert clean_name("x" * 99 + " y") == "x" * 99  # cut at NAME_LIMIT, then stripped
+    assert len(clean_name("x" * 300)) == NAME_LIMIT == 100

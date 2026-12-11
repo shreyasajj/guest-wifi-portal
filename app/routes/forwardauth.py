@@ -5,17 +5,13 @@ middleware (`?required_access=standard|elevated`). Traefik builds the auth reque
 as-is; the original request's path and query only reach us in X-Forwarded-Uri, which is ignored, as are
 cookies, the session and every other client header except a trusted X-Forwarded-For.
 
-An allowed device that has an owner also gets `X-Guest-Name`: the owner's display name, percent-encoded
-UTF-8, so a trusted caller (Traefik with `authResponseHeaders`, or an app asking the way Traefik does)
-can greet the person without asking for a name. It is display text and grants nothing; it is never sent
-on a denial or to clients outside the untrusted networks (no device was identified there).
+The answer is allow (`200 ok`) or deny and says nothing about the person: no level, no name.
 """
 
 from __future__ import annotations
 
 import html
 import logging
-from urllib.parse import quote
 
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, PlainTextResponse, Response
@@ -36,14 +32,13 @@ NOT_REGISTERED = "This service is only available to registered devices on the gu
 UNAVAILABLE = "Access could not be checked right now. Try again in a moment."
 METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
 HEADERS = {"Cache-Control": "no-store"}
-NAME_LIMIT = 100  # characters of the display name sent in X-Guest-Name
+NAME_LIMIT = 100  # characters of an owner's display name given out
 
 
-def name_header(name: str | None) -> dict[str, str]:
-    """`X-Guest-Name` for an owner's display name: whitespace collapsed, at most NAME_LIMIT characters,
-    percent-encoded UTF-8 (only ASCII letters, digits, `-._~` and `%XX`). Nothing for an empty name."""
-    name = " ".join((name or "").split())[:NAME_LIMIT].strip()
-    return {"X-Guest-Name": quote(name, safe="")} if name else {}
+def clean_name(name: str | None) -> str | None:
+    """An owner's display name for display: whitespace collapsed, at most NAME_LIMIT characters,
+    stripped. None for a missing or blank name."""
+    return " ".join((name or "").split())[:NAME_LIMIT].strip() or None
 
 
 def needs_device(ip: str, untrusted) -> bool:
@@ -99,7 +94,7 @@ async def verify(request: Request) -> Response:
         _log_denial(request, required.value, ip, None, "no_client_address")
         return _deny(403, NOT_REGISTERED)
     if not needs_device(ip, st.forward_auth_untrusted):
-        return PlainTextResponse("ok", headers={**HEADERS, "X-Guest-Access": "outside-untrusted-networks"})
+        return PlainTextResponse("ok", headers=HEADERS)
 
     try:
         mac = await svc.neighbors.mac_for(ip)
@@ -114,8 +109,7 @@ async def verify(request: Request) -> Response:
         return _deny(503, UNAVAILABLE)
 
     if decision.allowed:
-        headers = {**HEADERS, "X-Guest-Access": decision.level.value, **name_header(decision.name)}
-        return PlainTextResponse("ok", headers=headers)
+        return PlainTextResponse("ok", headers=HEADERS)
     _log_denial(request, required.value, ip, mac, decision.reason)
     if decision.registered:
         # Signing in again would not help, so no link to the portal.
