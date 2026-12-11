@@ -345,6 +345,7 @@ class DeviceService:
             session.add(device)
             self._retire(session, device.mac)
         session.add(person)
+        session.flush()  # the hooks join this transaction; the commit below is the only one
         self._disqualify(session, person.contact_uid)
         session.commit()
         publish_deferred(self.bus, session)
@@ -370,6 +371,7 @@ class DeviceService:
         person.access_level = level.value
         session.add(person)
         if previous.satisfies(AccessLevel.elevated) and not level.satisfies(AccessLevel.elevated):
+            session.flush()  # the hooks join this transaction; the commit below is the only one
             self._disqualify(session, person.contact_uid)
         session.commit()
         publish_deferred(self.bus, session)

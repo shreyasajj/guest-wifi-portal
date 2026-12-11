@@ -175,6 +175,15 @@ def _misconfigured(request: Request, app_id: str, problem: str) -> Response:
 
 
 async def verify_app(request: Request, query: AuthQuery, ip: str) -> Response:
+    """Fail closed: any exception anywhere in the application branch is a 503."""
+    try:
+        return await _verify_app(request, query, ip)
+    except Exception as exc:  # noqa: BLE001 - never allow on an unexpected error
+        log.warning("forward auth: application check failed, denying: %s", type(exc).__name__)
+        return _deny(503, UNAVAILABLE)
+
+
+async def _verify_app(request: Request, query: AuthQuery, ip: str) -> Response:
     """`app=` given: design 5.4 (and 12.6, 12.8). For verified_elevated, in order: application, host and
     policy; https; passkeys enabled; fetch metadata; networks; device and person; audience; session;
     otherwise a redirect to sign in (navigations) or 401. For standard/elevated only the application's
@@ -226,6 +235,8 @@ async def verify_app(request: Request, query: AuthQuery, ip: str) -> Response:
         with session_scope() as session:
             decision = decide(session, mac, query.level)
             device = session.exec(select(Device).where(Device.mac == mac)).first() if decision.allowed else None
+            if decision.allowed and (device is None or (verified and not device.person_uid)):
+                raise LookupError("device or owner vanished after the decision")
             person_uid = device.person_uid if device else None
             # A device without an owner (allowed standard) is in an "all" audience and nothing else.
             in_audience = (
@@ -250,7 +261,7 @@ async def verify_app(request: Request, query: AuthQuery, ip: str) -> Response:
     if check.ok:
         try:
             with session_scope() as session:
-                svc.protected.touch(session, check.row)
+                svc.protected.touch(session, app, check.row)
         except Exception as exc:  # noqa: BLE001 - a failed bookkeeping write never denies an allowed request
             log.warning("forward auth: could not record session use: %s", type(exc).__name__)
         headers = {**HEADERS, "X-Guest-Access": AppPolicy.verified_elevated.value, **name_header(decision.name)}

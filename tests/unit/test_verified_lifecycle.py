@@ -210,3 +210,33 @@ async def test_worker_is_scheduled(services, monkeypatch):
     await asyncio.sleep(0)
     await runner.stop()
     assert ("passkey-expiry", services.settings.passkey_expiry_check_seconds) in names
+
+
+@pytest.mark.parametrize("action", ["demote", "block"])
+async def test_disqualify_hook_never_commits_the_callers_transaction(world, services, session, action):
+    """A write after the passkey hook fails before the caller's commit: everything rolls back together."""
+    tx = world.tx_from(world.start())
+    stepup = services.passkeys.new_stepup(session.exec(select(PasskeyCredential)).one())
+    ceremony = services.passkeys.registration_options(session, maya(session), binding=NONCE, mac=GUEST_MAC, kind_context=stepup)
+
+    def later_write_then_fail(s, uid):
+        s.add(Event(type="marker", payload_json="{}"))
+        s.flush()
+        raise RuntimeError("caller fails before its commit")
+
+    services.devices.person_disqualifiers.append(later_write_then_fail)
+    with pytest.raises(RuntimeError):
+        if action == "demote":
+            services.devices.set_access_level(session, maya(session), AccessLevel.standard, actor="admin")
+        else:
+            await services.devices.revoke_person(session, maya(session), actor="admin")
+    session.rollback()
+    person = maya(session)
+    assert person.access_level == "elevated" and not person.blocked
+    assert len(live_sessions(session)) == 1
+    assert session.get(AuthTransaction, tx, populate_existing=True).status == "started"
+    open_challenge = session.get(WebAuthnChallenge, ceremony.challenge_id, populate_existing=True)
+    assert open_challenge.consumed_at is None
+    assert session.exec(select(PasskeyCredential).where(PasskeyCredential.status != "approved")).all() == []
+    assert session.exec(select(Event).where(Event.type.in_(["marker", "passkey_cancelled", "app_session_revoked"]))).all() == []
+    assert world.verify().status_code == 200

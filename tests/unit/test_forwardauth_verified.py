@@ -406,3 +406,40 @@ async def test_session_denial_is_logged_without_the_token(world, session, caplog
     caplog.set_level(logging.DEBUG)
     world.verify()
     assert "session_expired" in caplog.text and token not in caplog.text
+
+
+async def test_vanished_device_after_the_decision_gives_503(world, monkeypatch, opn):
+    from app.forwardauth import Decision
+    from app.routes import forwardauth as route
+
+    world.sign_in()
+    # The decision allowed a MAC whose device row is gone by the time the owner is read.
+    opn.add_arp("10.0.20.88", "aa:bb:cc:ff:ff:ff")
+    monkeypatch.setattr(route, "decide", lambda session, mac, level: Decision(True, True, "ok", AccessLevel.elevated, "Ghost"))
+    ghost = Flow(world.traefik.app, ip="10.0.20.88")
+    assert ghost.verify(cookie=world.cookie()).status_code == 503
+    ghost.close()
+
+
+async def test_ownerless_device_on_a_verified_app_gives_503(world, monkeypatch, session):
+    from app.forwardauth import Decision
+    from app.routes import forwardauth as route
+
+    world.sign_in()
+    session.execute(update(Device).values(person_uid=None))
+    session.commit()
+    monkeypatch.setattr(route, "decide", lambda session, mac, level: Decision(True, True, "ok", AccessLevel.elevated, None))
+    assert world.verify().status_code == 503
+
+
+async def test_any_unexpected_error_in_the_application_branch_gives_503(world, monkeypatch, caplog):
+    from app.routes import forwardauth as route
+
+    world.sign_in()
+
+    def boom(name):
+        raise KeyError("unexpected")
+
+    monkeypatch.setattr(route, "name_header", boom)
+    assert world.verify().status_code == 503
+    assert "application check failed, denying: KeyError" in caplog.text
