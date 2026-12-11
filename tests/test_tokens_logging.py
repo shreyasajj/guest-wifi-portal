@@ -103,9 +103,9 @@ async def test_denials_are_warnings_and_allowed_checks_are_silent(traefik, servi
         assert check(traefik, STANDARD, OTHER_IP) == 403
     insufficient, unknown = caplog.records
     assert insufficient.levelno == unknown.levelno == logging.WARNING
-    text = insufficient.getMessage()
-    assert "elevated" in text and GUEST_IP in text and GUEST_MAC in text
-    assert "insufficient_access" in text and "private.example.com" in text
+    assert insufficient.getMessage() == (
+        f"forward auth: denied elevated access to private.example.com for {GUEST_IP} (mac {GUEST_MAC}): insufficient_access"
+    )
     assert OTHER_IP in unknown.getMessage() and "unknown_device" in unknown.getMessage()
 
 
