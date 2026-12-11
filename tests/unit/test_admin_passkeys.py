@@ -12,11 +12,11 @@ from argon2 import PasswordHasher
 from fastapi.testclient import TestClient
 from sqlmodel import select
 
-from app.models import Device, PasskeyCredential, utcnow
+from app.models import AccessLevel, Device, PasskeyCredential, utcnow
 from app.security import safe_admin_next
 
 from ..conftest import ADMIN_IP, csrf
-from ..passkey_flow import APP_HOST, GUEST_HOST, SAM, SAM_IP, SAM_MAC, configure, elevated_person, make_app
+from ..passkey_flow import GUEST_HOST, SAM, SAM_IP, SAM_MAC, configure, elevated_person, make_app
 from ..webauthn_fake import SoftAuthenticator
 from .test_admin_routes import FakeOAuth, FakeOIDC
 
@@ -248,9 +248,7 @@ async def test_deny(admin, services, session, opn):
 
 async def test_approve_refusals_are_shown_with_the_services_reason(admin, services, session, opn):
     person, cred, _ = await request_for(services, session, opn)
-    services.devices.set_access_level(
-        session, person, __import__("app.models", fromlist=["AccessLevel"]).AccessLevel.standard, actor="a"
-    )
+    services.devices.set_access_level(session, person, AccessLevel.standard, actor="a")
     session.expire_all()
     # Demotion cancelled the request; the service's reason is shown.
     assert "blocked or no longer has elevated access" in texts(post(admin, f"/admin/passkeys/{cred.id}/approve"))
@@ -259,8 +257,6 @@ async def test_approve_refusals_are_shown_with_the_services_reason(admin, servic
 
 
 async def test_approve_of_a_person_who_lost_elevation_after_the_check(admin, services, session, opn, monkeypatch):
-    from app.models import AccessLevel
-
     person, cred, _ = await request_for(services, session, opn)
     # Race: the person is demoted between the card and the click, without the cancel hook having run.
     session.exec(select(PasskeyCredential))
@@ -488,4 +484,3 @@ def test_admin_pages_are_not_reachable_from_the_guest_network(app, settings):
     with TestClient(app, base_url=f"https://{GUEST_HOST}", client=("10.0.20.50", 1)) as guest:
         for path in ("/admin/passkeys/x", "/admin/people/u1/passkeys", "/admin/apps"):
             assert guest.get(path).status_code == 404, path
-    assert APP_HOST
