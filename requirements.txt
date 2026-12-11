@@ -14,3 +14,12 @@ itsdangerous==2.2.0
 argon2-cffi==25.1.0
 Authlib==1.9.11
 webauthn==3.0.1
+# Indirect dependencies of webauthn, pinned to the versions in requirements-test.txt so the image runs
+# exactly what the tests ran (tests/unit/test_requirements.py checks that none is left unpinned).
+cbor2==6.3.0
+cryptography==51.0.1
+cffi==2.1.1
+pycparser==3.12 ; implementation_name != 'PyPy'
+pyasn1==0.6.5
+pyasn1-modules==0.4.2
+pyOpenSSL==26.5.1
