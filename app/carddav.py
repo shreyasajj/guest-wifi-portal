@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+import uuid
 import xml.etree.ElementTree as ET
 from datetime import date
 from urllib.parse import urljoin, urlsplit
@@ -87,6 +88,28 @@ def set_bday_in_vcard(text: str, bday: date) -> str:
     while out and out[-1] == "":
         out.pop()
     return "\r\n".join(out) + "\r\n"
+
+
+def escape_text(value: str) -> str:
+    """Escape a vCard TEXT value (RFC 6350 3.4): backslash, comma, semicolon and newlines."""
+    value = value.replace("\\", "\\\\").replace(",", "\\,").replace(";", "\\;")
+    return value.replace("\r\n", "\\n").replace("\n", "\\n").replace("\r", "\\n")
+
+
+def new_vcard(uid: str, first: str, last: str, phone_e164: str, bday: date) -> str:
+    first_e, last_e = escape_text(first), escape_text(last)
+    lines = [
+        "BEGIN:VCARD",
+        "VERSION:3.0",
+        f"UID:{uid}",
+        f"FN:{escape_text(f'{first} {last}')}",
+        f"N:{last_e};{first_e};;;",
+        f"TEL;TYPE=CELL:{phone_e164}",
+        f"BDAY:{bday.isoformat()}",
+        "NOTE:Added by the guest Wi-Fi portal",
+        "END:VCARD",
+    ]
+    return "\r\n".join(lines) + "\r\n"
 
 
 class CardDAVClient:
@@ -213,3 +236,20 @@ class CardDAVClient:
                 raise CardDAVError(f"PUT {contact.href}: {resp.status_code}")
         finally:
             self.invalidate()
+
+    async def create_contact(self, first: str, last: str, phone_e164: str, bday: date) -> str:
+        """PUT a new vCard with If-None-Match: * so an existing card is never overwritten. Returns its UID."""
+        uid = str(uuid.uuid4())
+        href = f"{uid}.vcf"
+        try:
+            resp = await self._request(
+                "PUT",
+                self._abs(href),
+                content=new_vcard(uid, first, last, phone_e164, bday).encode(),
+                headers={"Content-Type": "text/vcard; charset=utf-8", "If-None-Match": "*"},
+            )
+            if resp.status_code not in (201, 204):
+                raise CardDAVError(f"PUT {href}: {resp.status_code}")
+        finally:
+            self.invalidate()
+        return uid

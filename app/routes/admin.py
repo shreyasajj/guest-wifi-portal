@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, StreamingResponse
 from sqlmodel import Session, col, func, select
 
-from ..approvals import AlreadyResolved, ContactChoiceRequired, NotFound
+from ..approvals import AlreadyResolved, ContactChoiceRequired, ContactCreateFailed, NotFound
 from ..carddav import CardDAVError
 from ..db import get_session
 from ..devices import DeviceBlocked, PersonBlocked, blocked_owner
@@ -20,7 +20,18 @@ from ..diagnostics import ERROR_ACTION, ErrorState, record_failure, set_step, st
 from ..events import audit
 from ..macs import normalize_mac
 from ..matching import Contact
-from ..models import AccessLevel, ApprovalRequest, AuditLog, DecidedBy, Device, DeviceType, Event, Person, utcnow
+from ..models import (
+    AccessLevel,
+    ApprovalKind,
+    ApprovalRequest,
+    AuditLog,
+    DecidedBy,
+    Device,
+    DeviceType,
+    Event,
+    Person,
+    utcnow,
+)
 from ..opnsense import OPNsenseError
 from ..security import client_ip, csrf_protect, current_admin, require_admin_network
 from ..templating import templates
@@ -310,6 +321,9 @@ async def partial(name: str, request: Request, admin: dict = Depends(require_adm
             .limit(5)
         ).all()
         ctx["recent"] = recent
+    elif name == "auto":
+        ctx["auto"] = _svc(request).approvals.auto_approve_state(session)
+        ctx["scopes"] = AUTO_SCOPES
     elif name == "badge":
         ctx["count"] = status_view(session)["pending_approvals"]
     elif name == "stats":
@@ -349,6 +363,45 @@ async def _contact_names(request: Request, uids: set[str]) -> dict[str, Contact]
 
 
 # --------------------------------------------------------------- actions
+# Auto-approve scopes offered on the dashboard: form value -> (kinds, label).
+AUTO_SCOPES = {
+    "all": ([k.value for k in ApprovalKind], "everyone waiting"),
+    "new_contact": ([ApprovalKind.new_contact.value], "unknown numbers only"),
+    "birthday": ([ApprovalKind.birthday.value], "contacts without a birthday only"),
+}
+AUTO_UNITS = {"hours": 3600, "days": 86400, "weeks": 604800}
+
+
+@router.post("/auto-approve", dependencies=[Depends(csrf_protect)])
+async def auto_approve_on(
+    request: Request,
+    amount: str = Form("1"),
+    unit: str = Form("hours"),
+    scope: str = Form("all"),
+    admin: dict = Depends(require_admin),
+    session: Session = Depends(get_session),
+):
+    approvals = _svc(request).approvals
+    if scope not in AUTO_SCOPES or unit not in AUTO_UNITS or not amount.strip().isdigit():
+        return _flash("bad", "Choose how long and for whom auto-approve should be on.", 400)
+    kinds, label = AUTO_SCOPES[scope]
+    try:
+        state, approved = await approvals.set_auto_approve(
+            session, seconds=int(amount) * AUTO_UNITS[unit], kinds=kinds, actor=admin["name"]
+        )
+    except ValueError:
+        hours = approvals.auto_approve_max_seconds // 3600
+        return _flash("bad", f"Auto-approve can be on for at least 1 hour and at most {hours} hours.", 400)
+    waiting = f" Approved {approved} waiting request(s)." if approved else ""
+    return _flash("ok", f"Auto-approve is on for {label} until {state['until'].replace('T', ' ').rstrip('Z')} UTC.{waiting}")
+
+
+@router.post("/auto-approve/off", dependencies=[Depends(csrf_protect)])
+async def auto_approve_off(request: Request, admin: dict = Depends(require_admin), session: Session = Depends(get_session)):
+    _svc(request).approvals.clear_auto_approve(session, actor=admin["name"])
+    return _flash("ok", "Auto-approve is off. New requests wait for you again.")
+
+
 @router.post("/approvals/{req_id}/resolve", dependencies=[Depends(csrf_protect)])
 async def resolve(
     req_id: str,
@@ -364,6 +417,14 @@ async def resolve(
         )
     except ContactChoiceRequired:
         return _flash("warn", "Several contacts matched. Pick which one gets the birthday.", 200)
+    except ContactCreateFailed as exc:
+        response = _flash(
+            "bad",
+            f"Couldn't add them to your contacts. Error reference: {exc.reference}. They are still waiting; try again.",
+            502,
+        )
+        response.headers["X-Error-Reference"] = exc.reference
+        return response
     except AlreadyResolved:
         session.expire_all()
         status = session.get(ApprovalRequest, req_id).status
@@ -374,6 +435,10 @@ async def resolve(
         return _flash("bad", "That decision or contact isn't valid for this request.")
     if res.error:
         return _flash("warn", res.error)
+    if res.request.kind == ApprovalKind.new_contact.value and res.request.status == "approved":
+        if res.note:
+            return _flash("warn", f"Approved: {res.request.contact_name}. {res.note}")
+        return _flash("ok", f"Approved and added to your contacts: {res.request.contact_name}.")
     word = {"approved": "Approved and birthday saved", "approved_no_save": "Approved (birthday not saved)", "denied": "Denied"}[
         res.request.status
     ]

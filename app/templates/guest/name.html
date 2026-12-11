@@ -1,0 +1,28 @@
+{% extends "guest/base.html" %}
+{% block card %}
+<h1>Nice to meet you</h1>
+<form class="form" method="post" action="/name" data-once novalidate>
+  <p class="ttl">What's your name?</p>
+  <input type="hidden" name="csrf_token" value="{{ csrf_token(request) }}">
+  {% if error %}<div class="alert bad" role="alert">{{ error }}</div>{% endif %}
+  {% if cooldown %}<div class="alert warn" role="status">Please wait a few seconds and try again. You can try again in <b data-countdown="{{ cooldown }}">{{ cooldown }}s</b>.</div>{% endif %}
+  <p class="muted"><b class="nowrap">{{ phone }}</b> isn't on the guest list yet. Tell us your name and your host will be asked to let you in.</p>
+  <div class="field">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6"/></svg>
+    <div><label for="first_name">First name</label>
+      <input id="first_name" name="first_name" autocomplete="given-name" autocapitalize="words" maxlength="60" required value="{{ first_name or '' }}"></div>
+  </div>
+  <div class="field">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6"/></svg>
+    <div><label for="last_name">Last name</label>
+      <input id="last_name" name="last_name" autocomplete="family-name" autocapitalize="words" maxlength="60" required value="{{ last_name or '' }}"></div>
+  </div>
+  <button class="btn" type="submit" {% if cooldown %}data-countdown-enable disabled{% endif %}>Ask to join</button>
+  <div class="dots" aria-hidden="true"><i class="on"></i><i></i><i></i></div>
+</form>
+<form class="start-over" method="post" action="/start-over">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token(request) }}">
+  <button class="link-btn" type="submit">Wrong number? Start over</button>
+</form>
+{% endblock %}
+{% block footer %}Ask your host if you have trouble connecting.{% endblock %}

@@ -1,4 +1,6 @@
-"""Guest login flow: phone + birthday -> (approval) -> device type -> done."""
+"""Guest login flow: phone + birthday -> (name, for an unknown number) -> (approval) -> device type -> done.
+
+The flow is locked: a guest is held on the step they have to finish (see _current_step)."""
 
 from __future__ import annotations
 
@@ -6,18 +8,19 @@ import re
 import time
 from datetime import date
 
+import phonenumbers
 from fastapi import APIRouter, Depends, Form, Request
 from fastapi.responses import JSONResponse, RedirectResponse
 from sqlmodel import Session, select
 
 from .. import deviceguess
-from ..approvals import Cooldown
+from ..approvals import ApprovalService, Cooldown
 from ..carddav import CardDAVError
 from ..db import get_session
 from ..devices import PersonBlocked, blocked_owner, device_is_blocked
 from ..diagnostics import error_page, failure_response, record_failure, set_step
 from ..events import audit
-from ..matching import Contact, Outcome, evaluate, normalize_phone
+from ..matching import Contact, Outcome, evaluate, mask_phone, normalize_phone
 from ..models import ApprovalRequest, ApprovalStatus, Device, DeviceType, Person
 from ..security import client_ip, csrf_protect
 from ..templating import templates
@@ -26,7 +29,9 @@ router = APIRouter()
 
 VERIFIED = "verified"
 APPROVAL = "approval_id"
+NEWCOMER = "newcomer"  # a number that isn't in the contacts, waiting for the guest's name
 VERIFY_TTL = 15 * 60
+_UNKNOWN = object()
 
 GENERIC_REJECT = "We couldn't verify those details. Check them and try again."
 NO_MAC = "We couldn't identify your device. Make sure you're connected to the guest Wi‑Fi, then reload this page."
@@ -34,10 +39,6 @@ NO_MAC = "We couldn't identify your device. Make sure you're connected to the gu
 
 def _svc(request: Request):
     return request.app.state.services
-
-
-def _mask(phone: str | None) -> str | None:
-    return phone[:3] + "•" * max(0, len(phone) - 7) + phone[-4:] if phone and len(phone) > 7 else phone
 
 
 async def _lookup_mac(request: Request, ip: str) -> str | None:
@@ -56,10 +57,50 @@ def _login(request: Request, status: int = 200, **ctx):
     return _render(request, "guest/login.html", status, **ctx)
 
 
+def _go(path: str) -> RedirectResponse:
+    return RedirectResponse(path, status_code=303)
+
+
+async def _newcomer(request: Request, mac=_UNKNOWN) -> dict | None:
+    """The unknown-number step, if still valid: within VERIFY_TTL and on the same device. Else dropped."""
+    n = request.session.get(NEWCOMER)
+    if not n:
+        return None
+    if time.time() - n.get("at", 0) <= VERIFY_TTL:
+        if mac is _UNKNOWN:
+            mac = await _lookup_mac(request, client_ip(request))
+        if mac and mac == n.get("mac"):
+            return n
+    request.session.pop(NEWCOMER, None)
+    return None
+
+
+async def _current_step(request: Request, mac=_UNKNOWN) -> str | None:
+    """Where the guest has to be: waiting for a decision, entering their name, or choosing the device type."""
+    if request.session.get(APPROVAL):
+        return "/waiting"
+    if await _newcomer(request, mac):
+        return "/name"
+    if _verified(request):
+        return "/device"
+    return None
+
+
+async def _hold(request: Request, here: str, mac=_UNKNOWN) -> RedirectResponse | None:
+    """Redirect to the current step, unless that is here. None when the guest may stay."""
+    step = await _current_step(request, mac)
+    return _go(step) if step and step != here else None
+
+
 @router.get("/")
 async def index(request: Request, session: Session = Depends(get_session)):
     ip = client_ip(request)
     mac = await _lookup_mac(request, ip)
+    if any(request.session.get(k) for k in (APPROVAL, NEWCOMER, VERIFIED)):
+        held = await _hold(request, "/", mac)
+        if held:
+            return held
+        return _login(request)
     set_step("Check whether the device is already connected")
     if mac:
         device = session.exec(select(Device).where(Device.mac == mac, Device.revoked == False)).first()
@@ -96,6 +137,9 @@ async def login(request: Request, phone: str = Form(""), birthday: str = Form(""
     ua = request.headers.get("user-agent")
     form = {"phone": phone, "birthday": birthday}
     mac = await _lookup_mac(request, ip)
+    held = await _hold(request, "/login", mac)
+    if held:
+        return held
 
     def log_attempt(success: bool, reason: str, **detail):
         svc.limiter.record(session, ip, mac, success, reason)
@@ -108,7 +152,7 @@ async def login(request: Request, phone: str = Form(""), birthday: str = Form(""
                 "ip": ip,
                 "mac": mac,
                 "reason": reason,
-                "phone": _mask(normalize_phone(phone, svc.settings.phone_default_region)),
+                "phone": mask_phone(normalize_phone(phone, svc.settings.phone_default_region)),
                 **detail,
             },
         )
@@ -165,29 +209,124 @@ async def login(request: Request, phone: str = Form(""), birthday: str = Form(""
         log_attempt(True, "success", contact=result.matched.uid)
         request.session[VERIFIED] = {"uid": result.matched.uid, "mac": mac, "at": time.time()}
         request.session.pop(APPROVAL, None)
-        return RedirectResponse("/device", status_code=303)
+        return _go("/device")
 
     if result.outcome == Outcome.needs_approval and not blocked:
         set_step("Create or reuse an approval request")
         try:
             req, created = svc.approvals.request(
-                session, contacts=result.candidates, entered_birthday=entered, ip=ip, mac=mac, user_agent=ua
+                session, contacts=result.candidates, entered_birthday=entered, ip=ip, mac=mac, user_agent=ua, announce=False
             )
         except Cooldown as cd:
             log_attempt(False, "approval_cooldown", retry_after=cd.retry_after)
             return _login(request, 429, cooldown=cd.retry_after, **form)
         log_attempt(False, "approval_requested" if created else "approval_reused", request=req.id)
-        request.session[APPROVAL] = req.id
-        return RedirectResponse("/waiting", status_code=303)
+        return await _after_request(request, session, svc.approvals, req, created, mac)
+
+    if result.outcome == Outcome.reject_no_phone and svc.settings.unknown_number_requests:
+        # Counts as a failure, so the rate limit still stops anyone scanning for numbers.
+        log_attempt(False, "unknown_number")
+        request.session[NEWCOMER] = {"phone": e164, "birthday": entered.isoformat(), "mac": mac, "at": time.time()}
+        return _go("/name")
 
     log_attempt(False, "blocked" if blocked else result.outcome.value)
     return _login(request, 401, error=GENERIC_REJECT, **form)
 
 
+async def _after_request(
+    request: Request, session: Session, approvals: ApprovalService, req, created: bool, mac: str
+) -> RedirectResponse:
+    """Auto-approved: straight on to the device step. Otherwise wait for your decision."""
+    if await approvals.settle(session, req, created):
+        request.session[VERIFIED] = {"uid": req.chosen_contact_uid, "mac": mac, "at": time.time(), "approval": req.id}
+        return _go("/device")
+    request.session[APPROVAL] = req.id
+    return _go("/waiting")
+
+
+_NAME_BAD = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")
+
+
+def _clean_name(value: str) -> str | None:
+    value = value.strip()
+    return value if 1 <= len(value) <= 60 and not _NAME_BAD.search(value) else None
+
+
+def _pretty_phone(e164: str) -> str:
+    return phonenumbers.format_number(phonenumbers.parse(e164), phonenumbers.PhoneNumberFormat.INTERNATIONAL)
+
+
+def _name_page(request: Request, newcomer: dict, status: int = 200, **ctx):
+    return _render(request, "guest/name.html", status, phone=_pretty_phone(newcomer["phone"]), **ctx)
+
+
+@router.get("/name")
+async def name_form(request: Request):
+    step = await _current_step(request)
+    if step != "/name":
+        return _go(step or "/")
+    return _name_page(request, request.session[NEWCOMER])
+
+
+@router.post("/name", dependencies=[Depends(csrf_protect)])
+async def name_submit(
+    request: Request, first_name: str = Form(""), last_name: str = Form(""), session: Session = Depends(get_session)
+):
+    svc = _svc(request)
+    ip = client_ip(request)
+    mac = await _lookup_mac(request, ip)
+    step = await _current_step(request, mac)
+    if step != "/name":
+        return _go(step or "/")
+    newcomer = request.session[NEWCOMER]
+    form = {"first_name": first_name, "last_name": last_name}
+    set_step("Validate the guest's name")
+    first, last = _clean_name(first_name), _clean_name(last_name)
+    if not first or not last:
+        return _name_page(request, newcomer, 400, error="Enter your first and last name.", **form)
+
+    def log_attempt(reason: str, **detail):
+        svc.limiter.record(session, ip, mac, False, reason)
+        audit(
+            session,
+            "login_attempt",
+            actor="guest",
+            target=mac,
+            detail={"ip": ip, "mac": mac, "reason": reason, "phone": mask_phone(newcomer["phone"]), **detail},
+        )
+
+    set_step("Create or reuse an approval request")
+    try:
+        req, created = svc.approvals.request_new_contact(
+            session,
+            first_name=first,
+            last_name=last,
+            phone=newcomer["phone"],
+            entered_birthday=date.fromisoformat(newcomer["birthday"]),
+            ip=ip,
+            mac=mac,
+            user_agent=request.headers.get("user-agent"),
+            announce=False,
+        )
+    except Cooldown as cd:
+        log_attempt("approval_cooldown", retry_after=cd.retry_after)
+        return _name_page(request, newcomer, 429, cooldown=cd.retry_after, **form)
+    log_attempt("approval_requested" if created else "approval_reused", request=req.id)
+    request.session.pop(NEWCOMER, None)
+    return await _after_request(request, session, svc.approvals, req, created, mac)
+
+
+@router.post("/start-over", dependencies=[Depends(csrf_protect)])
+async def start_over(request: Request):
+    request.session.pop(NEWCOMER, None)
+    return _go("/")
+
+
 @router.get("/waiting")
 async def waiting(request: Request):
-    if not request.session.get(APPROVAL):
-        return RedirectResponse("/", status_code=303)
+    step = await _current_step(request)
+    if step != "/waiting":
+        return _go(step or "/")
     return _render(request, "guest/waiting.html")
 
 
@@ -198,6 +337,7 @@ async def waiting_status(request: Request, session: Session = Depends(get_sessio
     req_id = request.session.get(APPROVAL)
     req = session.get(ApprovalRequest, req_id) if req_id else None
     if not req:
+        request.session.pop(APPROVAL, None)
         return JSONResponse({"state": "failed", "next": "/failed"})
     if req.status == ApprovalStatus.pending.value:
         svc.approvals.expire_due(session)
@@ -218,6 +358,9 @@ async def waiting_status(request: Request, session: Session = Depends(get_sessio
 
 @router.get("/failed")
 async def failed(request: Request):
+    held = await _hold(request, "/failed")
+    if held:
+        return held
     return _render(request, "guest/message.html", heading="Sorry", message="Couldn't connect, try again later.")
 
 
@@ -255,9 +398,10 @@ async def _contact(request: Request, session: Session, uid: str) -> Contact | No
 
 @router.get("/device")
 async def device_form(request: Request, session: Session = Depends(get_session)):
+    step = await _current_step(request)
+    if step != "/device":
+        return _go(step or "/")
     v = _verified(request)
-    if not v:
-        return RedirectResponse("/", status_code=303)
     c = await _contact(request, session, v["uid"])
     if not c:
         return failure_response(request, RuntimeError("Verified contact no longer exists in Nextcloud or the local database"))

@@ -34,6 +34,13 @@ def init_engine(url: str):
             conn.execute(text("ALTER TABLE auditlog ADD COLUMN resolved_at DATETIME"))
         if "resolved_by" not in audit_columns:
             conn.execute(text("ALTER TABLE auditlog ADD COLUMN resolved_by VARCHAR"))
+        # Approval requests for numbers that aren't in the contacts.
+        approval_columns = {column["name"] for column in inspect(conn).get_columns("approval_requests")}
+        if "kind" not in approval_columns:
+            conn.execute(text("ALTER TABLE approval_requests ADD COLUMN kind VARCHAR NOT NULL DEFAULT 'birthday'"))
+        for name in ("entered_phone", "entered_first_name", "entered_last_name"):
+            if name not in approval_columns:
+                conn.execute(text(f"ALTER TABLE approval_requests ADD COLUMN {name} VARCHAR"))
         # Computer/Tablet were folded into Other
         conn.execute(text("UPDATE device SET type = 'other' WHERE type NOT IN ('phone', 'other')"))
         # Person access levels: everyone who existed before starts at standard.

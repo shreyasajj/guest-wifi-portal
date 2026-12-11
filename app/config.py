@@ -85,6 +85,11 @@ class Settings(BaseSettings):
     # --- approvals ---
     approval_ttl_seconds: int = 600
     approval_cooldown_seconds: int = 20
+    # A number that isn't in the contacts asks for the guest's name and sends you an approval request;
+    # approving adds them to your contacts. false = such numbers get the generic rejection.
+    unknown_number_requests: bool = True
+    # Longest auto-approve window that can be turned on from the admin page or the API.
+    auto_approve_max_hours: int = 720
 
     # --- login rate limit ---
     login_max_failures: int = 5

@@ -59,6 +59,8 @@ The Home Assistant integration lives in its own repo, [ha-guest-wifi-portal](htt
 ## Contents
 
 1. [How it works](#how-it-works)
+   - [Guests who aren't in your contacts](#guests-who-arent-in-your-contacts)
+   - [Auto-approve for a while](#auto-approve-for-a-while)
 2. [Network design](#network-design)
 3. [OPNsense setup](#opnsense-setup)
 4. [UniFi SSID setup](#unifi-ssid-setup)
@@ -88,12 +90,40 @@ The Home Assistant integration lives in its own repo, [ha-guest-wifi-portal](htt
    | any of them has a matching birthday | signed in |
    | some have a birthday, none match | rejected (never offered approval) |
    | none of them has a birthday | **waiting for approval** (admin UI or phone notification) |
-   | none | rejected |
+   | none | asked for their name, then **waiting for approval**; approving adds them to your contacts (see [Guests who aren't in your contacts](#guests-who-arent-in-your-contacts)) |
 
-   Guests only ever see a generic message, never which case applied.
+   Guests only ever see a generic message, never which case applied. The one exception is a number that isn't in your contacts: the guest is asked for their name, so they can tell the number is unknown. Set `UNKNOWN_NUMBER_REQUESTS=false` to reject such numbers with the generic message instead.
+
+   A guest stays on the step they have to finish. While they are waiting for you, every guest page takes them back to the waiting page; while they are entering their name, back to the name page; after they are let in, back to the device page. A denial or an expired request ends this, and they can start again.
 4. The page guesses the device from the browser and preselects it: phones get **Phone**; iPads, other tablets and computers get **Other**. It also prefills the device name as first name and device, such as "Maya iPhone" or "Maya iPad". The guest can change either before continuing. Each person has **one** tracked phone, and it drives their home/away status. Registering a new phone makes it the tracked one automatically; the old phone becomes **Other** and keeps its access.
 5. The MAC goes into the captive portal zone's allowed MACs and/or the `GUEST_AUTH_MACS` alias. Your firewall rules give that alias the extra access you choose.
 6. Background workers track presence, reconcile OPNsense with the database, expire approvals, and push events to Home Assistant.
+
+### Guests who aren't in your contacts
+
+When someone enters a phone number that isn't in your address book (and `UNKNOWN_NUMBER_REQUESTS` is `true`, the default):
+
+1. The portal asks for their first and last name. A **Wrong number? Start over** link takes them back if they mistyped it.
+2. You get an approval request, on the dashboard and as a phone notification through Home Assistant. It shows a **Not in contacts** label, the name, the phone number, the birth date they entered and the device.
+3. **Approve and add to contacts** creates a contact in Nextcloud with their name, the phone number (mobile), the birthday and the note "Added by the guest Wi‑Fi portal". The guest then picks the device type as usual. Next time they sign in with their number and birthday directly. **Deny** shows them "Couldn't connect, try again later."
+4. If someone added that number to your contacts before you approved, no second contact is created: the guest is linked to the existing one, and the audit log flags it for review so you can check it is the right person.
+5. If Nextcloud can't create the contact, the guest keeps waiting and you see an error reference. Try again once Nextcloud is reachable.
+
+An unknown number counts as a failed attempt for the sign-in rate limit, so nobody can try numbers one after another to find out who is in your contacts. "Approve without saving birthday" isn't offered for these requests: the guest needs a contact to be let in.
+
+### Auto-approve for a while
+
+Expecting a party? In the **Pending approvals** panel of the dashboard, turn on auto-approve for 1 hour, 1 day, 1 week or any number of hours, days or weeks (at most `AUTO_APPROVE_MAX_HOURS`, 30 days by default). Choose who it covers:
+
+- **Everyone waiting** (default): contacts without a birthday and numbers that aren't in your contacts.
+- **Unknown numbers only.**
+- **Contacts without a birthday only.**
+
+While it is on, the panel shows until when and for whom, with a **Turn off** button. Choosing another length or scope replaces the current setting. Turning it on also approves everyone already waiting who is covered.
+
+Covered guests skip the waiting page: the request is approved at once, exactly as if you had pressed Approve (birthday saved, or contact created; with several matching contacts the birthday goes to the first one and the audit log flags it for review). You get no "someone is waiting" notification for these, but the activity feed and Home Assistant see the decision, marked `auto_approve`. If an automatic approval fails (for example Nextcloud is down), the guest waits for you as usual and you are notified.
+
+Auto-approve still never lets in a wrong birthday for a known contact, a blocked person or a blocked device. The setting is kept in the database, so it survives a restart, and it ends on its own when the time is up. Every change is in the audit log.
 
 ---
 
@@ -228,6 +258,8 @@ Leave **Disable firewall rules** unticked and put the portal server's IP in the 
 3. Copy the address book URL from **Contacts > Settings (bottom left) > ⋯ next to the address book > Copy link**. It looks like `https://cloud.example.com/remote.php/dav/addressbooks/users/alice/contacts/`. Put it in `CARDDAV_URL`.
 
 The portal reads the whole book with one CardDAV `REPORT`, caches it for `CONTACT_CACHE_SECONDS`, and refetches on a cache miss, at most every `CONTACT_MIN_REFRESH_SECONDS`. Phone numbers are compared in E.164 format. Numbers without a country code are read with `PHONE_DEFAULT_REGION`. Birthdays in `YYYY-MM-DD`, `YYYYMMDD` and year-less `--MMDD` (including Apple's `1604-MM-DD`) are understood.
+
+Approving a guest who isn't in your contacts creates a vCard 3.0 contact (name, mobile number, birthday and a note) with a `PUT` to `<address book>/<new uuid>.vcf` and `If-None-Match: *`, so an existing card is never overwritten. The app password therefore needs write access to the address book, which a normal app password has.
 
 Approving a request **with** "save birthday" writes `BDAY:YYYY-MM-DD` with `If-Match: <etag>`. If someone edited the card in between, the portal refetches it and retries once. If that fails too, the guest still gets in and the admin UI shows the error.
 
@@ -743,10 +775,13 @@ Bearer-token auth (`API_TOKENS`, entries plain or [hashed](#api-tokens-keep-only
 |---|---|---|
 | GET | `/api/status` | counts |
 | GET | `/api/token` | `{"can_change_access": true \| false}`: whether the caller's token is in `API_ACCESS_ADMIN_TOKENS` |
-| GET | `/api/snapshot` | live status, people and devices (blocked entries omitted), unidentified and pending approvals |
+| GET | `/api/snapshot` | live status, people and devices (blocked entries omitted), unidentified and pending approvals, and `auto_approve` (same as below) |
 | GET | `/api/people`, `/api/devices`, `/api/unidentified`, `/api/approvals?status=pending`, `/api/audit` | lists |
-| POST | `/api/approvals/{id}/approve` | body `{"save_birthday": true, "contact_uid": "optional"}`; `409` if already resolved |
+| POST | `/api/approvals/{id}/approve` | body `{"save_birthday": true, "contact_uid": "optional"}`; `409` if already resolved. For a `new_contact` request `save_birthday` must be true (`422` otherwise); `502` with an error reference if the contact couldn't be created (the request stays pending) |
 | POST | `/api/approvals/{id}/deny` | |
+| GET | `/api/auto-approve` | `{"active": true \| false, "until": "2026-12-12T18:00:00Z" \| null, "kinds": ["birthday", "new_contact"]}` |
+| PUT | `/api/auto-approve` | body `{"seconds": 3600, "kinds": ["birthday", "new_contact"]}` (`kinds` optional, default both); turns auto-approve on, approves waiting requests it covers, returns the state. `422` for a duration outside 1 s to `AUTO_APPROVE_MAX_HOURS` |
+| DELETE | `/api/auto-approve` | turn auto-approve off; returns the state |
 | POST | `/api/devices/{id-or-mac}/revoke` | remove current authorization; guest can sign in again |
 | POST | `/api/devices/{id-or-mac}/block`, `/api/devices/{id-or-mac}/unblock` | persistent device block / lift device-specific block |
 | POST | `/api/people/{uid}/block`, `/api/people/{uid}/unblock` | persistent person block / lift person block; `/revoke` remains an alias for `/block` |
@@ -754,11 +789,13 @@ Bearer-token auth (`API_TOKENS`, entries plain or [hashed](#api-tokens-keep-only
 | PUT | `/api/people/{uid}/access` | body `{"access_level": "standard" \| "elevated"}`. Needs a token from `API_ACCESS_ADMIN_TOKENS` (`403` for `API_TOKENS`) |
 | GET | `/api/events` | Server-Sent Events. Send `Last-Event-ID` (or `?since=`) to replay missed events. |
 
-Event types: `approval_requested`, `approval_resolved`, `new_device`, `device_online`, `device_offline`, `device_updated`, `device_revoked`, `person_home`, `person_away`, `person_revoked`, `person_unblocked`, `person_removed`, `person_access_changed`, `unidentified_device`.
+Approval payloads (`/api/approvals`, `approval_requested`, `approval_resolved`) carry `kind`: `birthday` (a contact without a birthday) or `new_contact` (a number that isn't in your contacts), plus `entered_phone` and `entered_name` for `new_contact` (null otherwise). `decided_by` is `admin_ui`, `home_assistant`, `system` (expired) or `auto_approve`.
+
+Event types: `approval_requested`, `approval_resolved`, `auto_approve_changed` (payload: the auto-approve state), `new_device`, `device_online`, `device_offline`, `device_updated`, `device_revoked`, `person_home`, `person_away`, `person_revoked`, `person_unblocked`, `person_removed`, `person_access_changed`, `unidentified_device`.
 
 Traefik only (from `TRUSTED_PROXIES`): `/auth/verify[?required_access=standard|elevated]`. See [Traefik ForwardAuth](#traefik-forwardauth-standard-and-elevated-access).
 
-Guest side (no auth): `/`, `/login`, `/waiting`, `/waiting/status`, `/device`, `/failed`, `/error`, `/captive-portal` (RFC 8908), `/healthz`.
+Guest side (no auth): `/`, `/login`, `/name`, `/start-over`, `/waiting`, `/waiting/status`, `/device`, `/failed`, `/error`, `/captive-portal` (RFC 8908), `/healthz`.
 
 ---
 
@@ -767,7 +804,8 @@ Guest side (no auth): `/`, `/login`, `/waiting`, `/waiting/status`, `/device`, `
 - **Guessable credentials.** A phone number plus a birth date isn't a secret, so wrong attempts are rate-limited per IP **and** per MAC. After `LOGIN_MAX_FAILURES` (5) within 15 minutes, the lockout starts at 60 s and doubles with every further failure, up to 1 hour. Approval requests and cooldowns don't count as failures.
 - **No bypass through approval.** If any matching contact has a birthday, a wrong birthday is always rejected and never becomes an approval request.
 - **Approvals.** No caps and no lockout after a denial. A 20-second cooldown per MAC applies between requests (`APPROVAL_COOLDOWN_SECONDS`). A repeat submission while a request is pending reuses it, so you get one notification. The first decision wins: the state change is an atomic `UPDATE ... WHERE status='pending'`.
-- **Generic messages.** Guests never learn whether the phone or the birthday was wrong, or whether a person is blocked.
+- **Generic messages.** Guests never learn whether the phone or the birthday was wrong, or whether a person is blocked. The exception you accept with `UNKNOWN_NUMBER_REQUESTS=true`: a number that isn't in your contacts gets the name page, so a guest can tell it is unknown. Each such attempt counts toward the rate limit above, so numbers can't be scanned quickly. A known number with a wrong birthday is still rejected generically and never reaches the name page.
+- **Auto-approve** lets in anyone who would otherwise wait for you, for as long as you set (capped by `AUTO_APPROVE_MAX_HOURS`). Keep it short and scoped.
 - **Website access (ForwardAuth).** Decided per request from the database, never cached; a block or revocation always beats an elevated level. Elevated access is an admin-only setting, is not an admin role anywhere, and rests on MAC identification, so it is no substitute for an application's own login.
 - **Other protections:** CSRF tokens on every form and htmx request, a strict CSP (`script-src 'self'`), `X-Frame-Options: DENY`, and argon2 admin password hashes. Every attempt, decision, revocation, adoption and CardDAV write goes to the audit log. Entries that need a human check (for example a Home Assistant approval that matched several contacts) are flagged **review**.
 

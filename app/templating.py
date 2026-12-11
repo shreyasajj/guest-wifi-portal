@@ -45,6 +45,20 @@ def _span(seconds: float) -> str:
     return f"{secs // 86400} d"
 
 
+def _as_datetime(value: datetime | str) -> datetime:
+    return datetime.fromisoformat(value) if isinstance(value, str) else value
+
+
+def _left(value: datetime | str) -> str:
+    """Time remaining until value, e.g. "3 h left"."""
+    return _span((_as_datetime(value) - utcnow()).total_seconds()) + " left"
+
+
+def _utc(value: datetime | str) -> str:
+    """A point in time for the admin page, e.g. "Fri 11 Dec, 14:30 UTC"."""
+    return _as_datetime(value).strftime("%a %d %b, %H:%M UTC")
+
+
 def _device_hint(ua: str | None) -> str:
     ua = ua or ""
     for needle, label in (
@@ -61,7 +75,9 @@ def _device_hint(ua: str | None) -> str:
     return "Unknown device"
 
 
-templates.env.filters.update(ago=_ago, until=_until, span=_span, device_hint=_device_hint, is_private=is_randomized)
+templates.env.filters.update(
+    ago=_ago, until=_until, span=_span, left=_left, utc=_utc, device_hint=_device_hint, is_private=is_randomized
+)
 
 
 def set_site_name(name: str) -> None:
