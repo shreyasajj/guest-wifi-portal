@@ -217,7 +217,7 @@ async def test_first_registration_is_pending_and_remembered_in_this_browser(flow
     waiting = flow.manage()
     assert "waiting for the administrator" in waiting.text and cred.confirm_code in waiting.text
     assert 'data-pk-poll="/passkeys/status"' in waiting.text and "Cancel this request" in waiting.text
-    assert flow.get(f"https://{GUEST_HOST}/passkeys/status").json() == {"state": "pending"}
+    assert flow.get(f"https://{GUEST_HOST}/passkeys/status").json()["state"] == "pending"
     assert cred.credential_id not in waiting.text and cred.public_key not in waiting.text
     # A second request while one is pending is refused with a plain message.
     again = flow.register()
@@ -295,7 +295,7 @@ async def test_locked_person_is_sent_to_the_administrator(flow, services, sessio
     assert page.status_code == 200 and "contact the administrator" in page.text and "data-pk-register" not in page.text
     refused = flow.register()
     assert refused.status_code == 403 and "Contact the administrator" in refused.json()["error"]
-    assert flow.get(f"https://{GUEST_HOST}/passkeys/status").json() == {"state": "locked"}
+    assert flow.get(f"https://{GUEST_HOST}/passkeys/status").json()["state"] == "locked"
 
 
 # ------------------------------------------------------------------ outcomes
@@ -305,14 +305,14 @@ async def test_last_outcome_is_shown_and_a_new_request_is_allowed(flow, session,
     force(session, cred.id, status=status)
     page = flow.manage()
     assert text in page.text and "data-pk-register" in page.text
-    assert flow.get(f"https://{GUEST_HOST}/passkeys/status").json() == {"state": status}
+    assert flow.get(f"https://{GUEST_HOST}/passkeys/status").json()["state"] == status
     assert flow.register(auth=SoftAuthenticator()).status_code == 200
 
 
 async def test_pending_past_its_deadline_reads_as_expired(flow, session):
     cred = register_ok(flow, session)
     force(session, cred.id, expires_at=utcnow() - timedelta(seconds=1))
-    assert flow.get(f"https://{GUEST_HOST}/passkeys/status").json() == {"state": "expired"}
+    assert flow.get(f"https://{GUEST_HOST}/passkeys/status").json()["state"] == "expired"
 
 
 # ------------------------------------------------------------------ step-up and additional passkeys
@@ -345,7 +345,7 @@ async def test_stepup_unlocks_details_and_additional_registration_stays_pending(
     assert services.passkeys.state(session, "u1").approved[0].id == approved.id
     page = flow.manage().text
     assert "Waiting for approval" in page and "Cancel this request" in page
-    assert flow.get(f"https://{GUEST_HOST}/passkeys/status").json() == {"state": "approved"}
+    assert flow.get(f"https://{GUEST_HOST}/passkeys/status").json()["state"] == "approved"
     audit = [a.action for a in session.exec(select(AuditLog)).all()]
     assert "passkey_stepup" in audit and "passkey_requested" in audit
 
@@ -422,7 +422,7 @@ async def test_another_browser_of_the_same_person_never_sees_the_code(flow, app,
     page = second.manage()
     assert "A passkey request from another device is waiting. If that was not you, tell the administrator." in page.text
     assert cred.confirm_code not in page.text and "Cancel this request" not in page.text
-    assert second.get(f"https://{GUEST_HOST}/passkeys/status").json() == {"state": "pending"}
+    assert second.get(f"https://{GUEST_HOST}/passkeys/status").json()["state"] == "pending"
     assert cred.confirm_code not in second.get(f"https://{GUEST_HOST}/passkeys/status").text
     # ... and it can't cancel it either.
     assert second.post(f"/passkeys/{cred.id}/cancel").status_code == 403
@@ -511,9 +511,65 @@ async def test_denied_and_expired_cannot_sign_in(flow, services, session):
     cred = register_ok(flow, session)
     services.passkeys.deny(session, cred.id, actor="admin")
     assert flow.stepup().status_code == 403
-    assert flow.get(f"https://{GUEST_HOST}/passkeys/status").json() == {"state": "denied"}
+    assert flow.get(f"https://{GUEST_HOST}/passkeys/status").json()["state"] == "denied"
 
 
 async def test_demoted_person_loses_the_passkey_pages(flow, services, session, maya):
     services.devices.set_access_level(session, session.get(Person, "u1"), AccessLevel.standard, actor="admin")
     assert flow.manage().status_code == 403
+
+
+# ------------------------------------------------------------------ an additional request's block
+OTHER_DEVICE = "A passkey request from another device is waiting. If that was not you, tell the administrator."
+
+
+async def test_additional_request_shows_its_code_only_where_it_was_made(flow, app, services, session, approved):
+    flow.stepup()
+    assert flow.register(auth=SoftAuthenticator(), name="Laptop").status_code == 200
+    extra = next(c for c in creds(session) if c.name == "Laptop")
+    mine = flow.manage().text
+    assert extra.confirm_code in mine and "Your new passkey is waiting for the administrator." in mine
+    assert 'data-pk-poll="/passkeys/status"' in mine and 'data-pk-state="approved"' in mine and "Passkey set up." in mine
+    status = flow.get(f"https://{GUEST_HOST}/passkeys/status").json()
+    assert status == {"state": "approved", "pending": True}
+    for stepped in (False, True):
+        other = Flow(app, auth=flow.auth)
+        if stepped:
+            other.auth = SoftAuthenticator(keys=[flow.auth.keys[0]])  # the same passkey, another browser
+            assert other.stepup().status_code == 200
+        seen = other.manage().text
+        assert OTHER_DEVICE in seen and extra.confirm_code not in seen
+        other.close()
+    services.passkeys.approve(session, extra.id, actor="admin")
+    after = flow.manage().text
+    assert extra.confirm_code not in after and "waiting for the administrator" not in after and "data-pk-poll" not in after
+    assert flow.get(f"https://{GUEST_HOST}/passkeys/status").json() == {"state": "approved", "pending": False}
+
+
+async def test_additional_request_block_disappears_when_denied(flow, services, session, approved):
+    flow.stepup()
+    flow.register(auth=SoftAuthenticator(), name="Laptop")
+    extra = next(c for c in creds(session) if c.name == "Laptop")
+    services.passkeys.deny(session, extra.id, actor="admin")
+    after = flow.manage().text
+    assert extra.confirm_code not in after and "waiting for the administrator" not in after and "data-pk-poll" not in after
+
+
+async def test_a_step_up_does_not_survive_a_reset(flow, services, session, maya, approved):
+    assert flow.stepup().status_code == 200
+    old = flow.session_data()[PK_STEPUP]
+    assert "pk-list" in flow.manage().text
+    services.passkeys.reset(session, "u1", actor="admin")
+    # The new generation gets its own approved passkey; the old step-up is refused everywhere.
+    flow.auth = approved_passkey(services, session, maya)[1]
+    assert "pk-list" not in flow.manage().text
+    refused = flow.register(auth=SoftAuthenticator())
+    assert refused.status_code == 403 and refused.json()["stepup"] is True
+    fresh = flow.stepup()
+    assert fresh.status_code == 200
+    options = flow.post("/passkeys/register/options").json()
+    flow.set_session(**{PK_STEPUP: old})
+    response = SoftAuthenticator().create(options["options"])
+    r = flow.post("/passkeys/register/verify", {"challenge_id": options["challenge_id"], "response": response})
+    assert r.status_code == 403 and r.json()["stepup"] is True
+    assert [c.status for c in creds(session) if c.status == "pending"] == []
