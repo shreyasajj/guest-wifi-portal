@@ -3,7 +3,7 @@ import logging
 from datetime import timedelta
 
 import pytest
-from sqlalchemy import update
+from sqlalchemy import delete, update
 from sqlmodel import select
 
 from app import passkeys as passkeys_module
@@ -21,7 +21,7 @@ from app.models import (
     iso,
     utcnow,
 )
-from app.passkeys import PasskeyError, RateLimited, clean_name, default_name, ua_hint
+from app.passkeys import OPEN_ASSERTIONS_MAX, PasskeyError, RateLimited, clean_name, default_name, ua_hint
 
 from ..webauthn_fake import SoftAuthenticator, SoftKey, b64e
 
@@ -662,10 +662,61 @@ def test_expire_due(svc, session, maya, auth):
 def test_expire_due_deletes_old_challenges(svc, session, maya, auth):
     t0 = utcnow()
     svc.registration_options(session, maya, binding=NONCE, mac=MAC, now=t0)
-    svc.expire_due(session, now=t0 + timedelta(days=1))
+    svc.expire_due(session, now=t0 + timedelta(hours=1))
     assert len(session.exec(select(WebAuthnChallenge)).all()) == 1
-    svc.expire_due(session, now=t0 + timedelta(days=1, seconds=121))
+    svc.expire_due(session, now=t0 + timedelta(hours=1, seconds=121))
     assert session.exec(select(WebAuthnChallenge)).all() == []
+
+
+def test_expire_due_deletes_used_challenges_an_hour_after_use(svc, session, maya, auth, settings):
+    settings.passkey_challenge_seconds = 86400  # still unexpired when the cleanup runs
+    approved(svc, session, maya, auth)
+    session.execute(delete(WebAuthnChallenge))
+    session.commit()
+    t0 = utcnow()
+    used = svc.assertion_options(session, maya, binding=NONCE, purpose="stepup", mac=MAC, now=t0)
+    unused = svc.assertion_options(session, maya, binding=NONCE, purpose="stepup", mac=MAC, now=t0)
+    session.execute(update(WebAuthnChallenge).where(WebAuthnChallenge.id == used.challenge_id).values(consumed_at=t0))
+    session.commit()
+    svc.expire_due(session, now=t0 + timedelta(minutes=59))
+    assert len(session.exec(select(WebAuthnChallenge)).all()) == 2
+    svc.expire_due(session, now=t0 + timedelta(minutes=61))
+    session.expire_all()
+    assert [c.id for c in session.exec(select(WebAuthnChallenge)).all()] == [unused.challenge_id]
+
+
+def test_open_assertion_challenges_are_capped_per_person(svc, session, maya, auth):
+    cred = approved(svc, session, maya, auth)
+    session.execute(delete(WebAuthnChallenge))
+    session.commit()
+    t0 = utcnow()
+    reg = svc.registration_options(session, maya, binding=NONCE, mac=MAC, kind_context=svc.new_stepup(cred), now=t0)
+
+    def open_ids():
+        session.expire_all()
+        return {c.id for c in session.exec(select(WebAuthnChallenge).where(WebAuthnChallenge.consumed_at.is_(None))).all()}
+
+    def options(i, now):
+        purpose, tx = ("stepup", None) if i % 2 else ("login", "tx")
+        return svc.assertion_options(session, maya, binding=NONCE, purpose=purpose, transaction_id=tx, mac=MAC, now=now)
+
+    def finish(ceremony, now):
+        return svc.finish_assertion(
+            session, maya, challenge_id=ceremony.challenge_id, binding=NONCE, response=auth.get(ceremony.options),
+            purpose="stepup", mac=MAC, now=now,
+        )  # fmt: skip
+
+    issued = [options(i, t0 + timedelta(seconds=i)) for i in range(12)]
+    # Never refused; only the newest OPEN_ASSERTIONS_MAX stay open, and registration challenges are untouched.
+    assert open_ids() == {c.challenge_id for c in issued[-OPEN_ASSERTIONS_MAX:]} | {reg.challenge_id}
+    assert len(session.exec(select(WebAuthnChallenge)).all()) == 13  # retired rows wait for the cleanup
+    assert finish(issued[-1], t0 + timedelta(seconds=13)).id == cred.id
+    with pytest.raises(PasskeyError):
+        finish(issued[1], t0 + timedelta(seconds=13))  # retired: already used
+    # Expired challenges don't count against the cap.
+    later = t0 + timedelta(hours=2)
+    fresh_ids = {options(1, later).challenge_id for _ in range(OPEN_ASSERTIONS_MAX)}
+    assert fresh_ids <= open_ids()
 
 
 # ------------------------------------------------------------------ reset

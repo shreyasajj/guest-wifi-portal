@@ -32,7 +32,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any, Protocol
 
-from sqlalchemy import delete, update
+from sqlalchemy import delete, or_, update
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlmodel import Session, col, select
 from webauthn import (
@@ -87,7 +87,9 @@ SUPPORTED_ALGS = [
 ENROLL_REASON = "passkey_enroll"
 AUTH_FAILED_REASON = "passkey_auth_failed"
 ENROLL_WINDOW = timedelta(hours=1)
-CHALLENGE_RETENTION = timedelta(days=1)
+CHALLENGE_RETENTION = timedelta(hours=1)
+# Open (unconsumed, unexpired) login/step-up challenges kept per person; a new one past this retires the oldest.
+OPEN_ASSERTIONS_MAX = 5
 NAME_MAX = 60
 SYSTEM = "system"
 GUEST = "guest"
@@ -647,7 +649,10 @@ class PasskeyService:
         transaction_id: str | None = None,
         now: datetime | None = None,
     ) -> Ceremony:
-        """Start an assertion: purpose `login` (needs the sign-in transaction id) or `stepup`."""
+        """Start an assertion: purpose `login` (needs the sign-in transaction id) or `stepup`. At most
+        OPEN_ASSERTIONS_MAX of the person's login and step-up challenges stay open: past that the oldest are
+        consumed in the same write transaction, so repeated calls can't grow the table and a legitimate
+        user is never refused (only an older, abandoned ceremony stops working)."""
         self._require_enabled()
         now = now or utcnow()
         self._check_purpose(purpose, transaction_id)
@@ -659,18 +664,42 @@ class PasskeyService:
         approved = self._approved(session, ident) if ident else []
         if not approved:
             raise PasskeyError("no_credential")
-        row, raw = self._new_challenge(
-            session, purpose=purpose, ident=ident, binding=bound, transaction_id=transaction_id, now=now
-        )
-        options = generate_authentication_options(
-            rp_id=self.st.webauthn_rp_id_value,
-            challenge=raw,
-            timeout=self.st.passkey_challenge_seconds * 1000,
-            allow_credentials=[PublicKeyCredentialDescriptor(id=_b64d(c.credential_id)) for c in approved],
-            user_verification=UserVerificationRequirement.REQUIRED,
-        )
+        with immediate(session, join=True):
+            self._retire_open_assertions(session, ident.person_uid, now)
+            row, raw = self._new_challenge(
+                session, purpose=purpose, ident=ident, binding=bound, transaction_id=transaction_id, now=now
+            )
+            options = generate_authentication_options(
+                rp_id=self.st.webauthn_rp_id_value,
+                challenge=raw,
+                timeout=self.st.passkey_challenge_seconds * 1000,
+                allow_credentials=[PublicKeyCredentialDescriptor(id=_b64d(c.credential_id)) for c in approved],
+                user_verification=UserVerificationRequirement.REQUIRED,
+            )
         session.commit()
         return Ceremony(row.id, options_to_json_dict(options))
+
+    @staticmethod
+    def _retire_open_assertions(session: Session, person_uid: str, now: datetime) -> None:
+        """Consume all but the newest OPEN_ASSERTIONS_MAX - 1 open login/step-up challenges of the person,
+        making room for one more."""
+        open_ids = session.exec(
+            select(WebAuthnChallenge.id)
+            .where(
+                col(WebAuthnChallenge.person_uid) == person_uid,
+                col(WebAuthnChallenge.purpose).in_([ChallengePurpose.login.value, ChallengePurpose.stepup.value]),
+                col(WebAuthnChallenge.consumed_at).is_(None),
+                col(WebAuthnChallenge.expires_at) > now,
+            )
+            .order_by(col(WebAuthnChallenge.created_at).desc(), col(WebAuthnChallenge.id))
+        ).all()
+        stale = open_ids[OPEN_ASSERTIONS_MAX - 1 :]
+        if stale:
+            session.execute(
+                update(WebAuthnChallenge)
+                .where(col(WebAuthnChallenge.id).in_(stale), col(WebAuthnChallenge.consumed_at).is_(None))
+                .values(consumed_at=now)
+            )
 
     def finish_assertion(
         self,
@@ -1064,7 +1093,8 @@ class PasskeyService:
     # ------------------------------------------------------------ expiry
     def expire_due(self, session: Session, now: datetime | None = None) -> list[str]:
         """Pending credentials past their deadline -> expired (event passkey_expired); challenges that
-        expired more than a day ago are deleted. Returns the expired credential handles."""
+        expired or were used more than CHALLENGE_RETENTION (an hour) ago are deleted. Returns the expired
+        credential handles."""
         now = now or utcnow()
         expired = self._bulk(
             session,
@@ -1076,7 +1106,12 @@ class PasskeyService:
         )
         for pk in expired:
             audit(session, "passkey_expired", target=pk, commit=False)
-        session.execute(delete(WebAuthnChallenge).where(col(WebAuthnChallenge.expires_at) < now - CHALLENGE_RETENTION))
+        cutoff = now - CHALLENGE_RETENTION
+        session.execute(
+            delete(WebAuthnChallenge).where(
+                or_(col(WebAuthnChallenge.expires_at) < cutoff, col(WebAuthnChallenge.consumed_at) < cutoff)
+            )
+        )
         session.commit()
         self._publish(session, "passkey_expired", expired)
         return expired
