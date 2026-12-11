@@ -68,7 +68,7 @@ async def test_pending_passkeys_over_the_api(ha, services, session, opn):
 
 
 async def test_status_filter_and_expired_requests(ha, services, session, opn):
-    person, cred, _ = await request_for(services, session, opn)
+    _person, cred, _ = await request_for(services, session, opn)
     cred.expires_at = utcnow() - timedelta(seconds=1)
     session.add(cred)
     session.commit()
