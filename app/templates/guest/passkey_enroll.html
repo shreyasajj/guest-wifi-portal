@@ -1,0 +1,10 @@
+{% extends "guest/base.html" %}
+{% block title %}Set up a passkey · {{ site_name }}{% endblock %}
+{% block card %}
+<h1>Set up a passkey</h1>
+<div class="form">
+  <p class="ttl">{{ app_name }} needs a passkey.</p>
+  <p class="muted">Create a passkey on this device. The administrator approves it, then you can sign in.</p>
+  <a class="btn" href="{{ setup_url }}">Set up a passkey</a>
+</div>
+{% endblock %}

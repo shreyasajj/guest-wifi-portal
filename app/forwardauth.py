@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import ipaddress
 import logging
+import re
 import time
 from dataclasses import dataclass
 from urllib.parse import parse_qsl
@@ -49,6 +50,56 @@ def parse_required_access(query: str) -> AccessLevel:
         return AccessLevel(pairs[0][1])
     except ValueError as exc:
         raise InvalidRequiredAccess("unknown access level") from exc
+
+
+APP_PARAM = "app"
+VERIFIED = "verified_elevated"
+_APP_SLUG = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")
+
+
+@dataclass(frozen=True)
+class AuthQuery:
+    """What the middleware asks for: `access` is standard, elevated or verified_elevated; `app_id` is the
+    protected application named by `app=`, if any."""
+
+    access: str
+    app_id: str | None = None
+
+    @property
+    def verified(self) -> bool:
+        return self.access == VERIFIED
+
+    @property
+    def level(self) -> AccessLevel:
+        """The person access level the device's owner needs (verified needs elevated)."""
+        return AccessLevel.elevated if self.verified else AccessLevel(self.access)
+
+
+def parse_forward_auth(query: str) -> AuthQuery:
+    """The extended middleware address: exactly `required_access` (standard, elevated, verified_elevated)
+    and `app` (an application id), each at most once. `verified_elevated` needs `app`. Without `app`,
+    anything parse_required_access rejects is rejected the same way."""
+    try:
+        pairs = parse_qsl(query, keep_blank_values=True, strict_parsing=bool(query))
+    except ValueError as exc:
+        raise InvalidRequiredAccess("malformed query string") from exc
+    keys = [key for key, _ in pairs]
+    if any(key not in (PARAM, APP_PARAM) for key in keys):
+        raise InvalidRequiredAccess("unknown parameter")
+    if keys.count(PARAM) > 1:
+        raise InvalidRequiredAccess("required_access given more than once")
+    if keys.count(APP_PARAM) > 1:
+        raise InvalidRequiredAccess("app given more than once")
+    values = dict(pairs)
+    access = values.get(PARAM, AccessLevel.standard.value)
+    if access not in {level.value for level in AccessLevel} | {VERIFIED}:
+        raise InvalidRequiredAccess("unknown access level")
+    app_id = values.get(APP_PARAM)
+    if app_id is not None and not _APP_SLUG.fullmatch(app_id):
+        raise InvalidRequiredAccess("invalid app id")
+    if access == VERIFIED and app_id is None:
+        raise InvalidRequiredAccess("verified_elevated needs app")
+    return AuthQuery(access, app_id)
 
 
 def parse_ip(value: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:

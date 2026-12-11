@@ -16,7 +16,7 @@ from .config import Settings, get_settings
 from .db import init_engine
 from .diagnostics import diagnostic_context, failure_response, set_step
 from .opnsense import OPNsenseError
-from .routes import admin, api, forwardauth, guest
+from .routes import admin, api, appauth, forwardauth, guest, passkeys
 from .services import Services, build_services
 from .templating import set_site_name
 from .workers import WorkerRunner
@@ -25,6 +25,17 @@ CSP = (
     "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
     "font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
 )
+
+
+class PortalSessionMiddleware(SessionMiddleware):
+    """The signed `gw_session` cookie, except on `/_guest_auth/*`: those routes run on a protected
+    application's host and must never read or set the portal's session."""
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http" and scope["path"].startswith(appauth.PREFIX):
+            await self.app(scope, receive, send)
+            return
+        await super().__call__(scope, receive, send)
 
 
 def create_app(settings: Settings | None = None, services: Services | None = None) -> FastAPI:
@@ -94,7 +105,7 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
         return resp
 
     app.add_middleware(
-        SessionMiddleware,
+        PortalSessionMiddleware,
         secret_key=st.secret_key,
         session_cookie="gw_session",
         same_site="lax",
@@ -122,6 +133,8 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
     app.include_router(api.router)
     app.include_router(guest.router)
     app.include_router(forwardauth.router)
+    app.include_router(appauth.router)
+    app.include_router(passkeys.router)
 
     @app.get("/healthz", include_in_schema=False)
     async def healthz():
