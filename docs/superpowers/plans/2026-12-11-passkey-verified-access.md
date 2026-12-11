@@ -10,8 +10,8 @@ Threat model: `docs/security/passkey-threat-model.md`.
 - The design's section 12 (amendments from the threat model) overrides the design's earlier sections
   and anything in this plan that disagrees with it. Read it before starting any task.
 - Work only in this worktree, on branch `feat/passkey-verified-access`. Never push, never merge.
-- Follow `AGENTS.md`: conventional commits; never mention Claude, Anthropic or AI tools in commits,
-  code, comments or docs; no `Co-Authored-By` or "Generated with" lines.
+- Follow `AGENTS.md`: conventional commits and its rules on attribution lines in commits, code,
+  comments and docs.
 - Coverage gate: `pytest tests/unit --cov=app --cov-branch --cov-fail-under=100` must pass. Code that
   can never run is removed, not excluded. Component tests (`pytest tests/component`) must pass.
 - Lint: `ruff check .` and `ruff format --check .` must pass with the repository's settings
