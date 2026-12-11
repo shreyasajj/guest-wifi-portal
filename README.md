@@ -540,7 +540,7 @@ What it does **not** do (read this before you protect door locks with it):
 
    While passkeys are off, passkey pages say "not available", no guest is offered a passkey, and every verified website answers `503`. Nothing is let through.
 2. Restart the portal. The new tables are created at startup; nothing existing changes.
-3. In the admin page open **Applications** (`/admin/apps`, also called Protected applications), add the website (a host name such as `guest.home.example`, policy **verified elevated**, who may use it, session lifetimes) and copy its **Traefik configuration** into Traefik. Follow [docs/verified-access/traefik.md](docs/verified-access/traefik.md).
+3. In the admin page open **Applications** (`/admin/apps`, also called Protected applications), add the website (a host name such as `guest.home.example`, policy **verified elevated**, who may use it, session lifetimes) and copy its **Traefik configuration** into Traefik. Follow [docs/verified-access/traefik.md](docs/verified-access/traefik.md). The generated configuration targets Traefik v3; Traefik v2 is not supported or tested.
 4. Close every other way to the backend: [docs/verified-access/opnsense.md](docs/verified-access/opnsense.md).
 5. Run [docs/verified-access/manual-test-checklist.md](docs/verified-access/manual-test-checklist.md) from a guest device before you trust it. Code can't see your firewall or your Traefik; only a test from the guest network can.
 

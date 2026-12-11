@@ -4,7 +4,7 @@ Traefik is the only way a guest reaches a verified website, so this page is the 
 
 Examples use `guest.home.example` for the protected website (HA Guest, see [ha-guest.md](ha-guest.md)), `wifi.home.example` for the portal's guest host, `guest-wifi-portal:8080` as the portal's address in Traefik's network, and `10.0.20.0/24` and `2001:db8:20::/64` as the guest networks (`FORWARD_AUTH_UNTRUSTED_NETWORKS`). Replace all of them.
 
-Versions: Traefik v3. The option names were checked against the [v3 ForwardAuth reference](https://doc.traefik.io/traefik/reference/routing-configuration/http/middlewares/forwardauth/). Where the Traefik documentation could not settle something, the text says "not verified".
+Versions: the generated configuration targets **Traefik v3** only. Traefik v2 is not supported and not tested: it does not know some of the names the generator writes (for example `ipAllowList`, which v2 calls `ipWhiteList`), and its ForwardAuth behaviour was not checked. The option names were checked against the [v3 ForwardAuth reference](https://doc.traefik.io/traefik/reference/routing-configuration/http/middlewares/forwardauth/). Where the Traefik documentation could not settle something, the text says "not verified".
 
 ## What you need
 
