@@ -16,7 +16,7 @@ from .config import Settings, get_settings
 from .db import init_engine
 from .diagnostics import diagnostic_context, failure_response, set_step
 from .opnsense import OPNsenseError
-from .routes import admin, api, appauth, forwardauth, guest, passkeys
+from .routes import admin, admin_passkeys, api, appauth, forwardauth, guest, passkeys
 from .services import Services, build_services
 from .templating import set_site_name
 from .workers import WorkerRunner
@@ -59,6 +59,16 @@ class PortalSessionMiddleware(SessionMiddleware):
             await self.app(scope, receive, send)
             return
         await super().__call__(scope, receive, send)
+
+
+# Admin pages that send the admin back after signing in (deep links from notifications). The older pages
+# keep their plain redirect to the sign-in page.
+RETURN_AFTER_LOGIN = ("/admin/passkeys/", "/admin/apps", "/admin/people/")
+
+
+def _return_after_login(request: Request) -> str:
+    path = request.url.path
+    return path if request.method == "GET" and path.startswith(RETURN_AFTER_LOGIN) else ""
 
 
 def create_app(settings: Settings | None = None, services: Services | None = None) -> FastAPI:
@@ -141,7 +151,7 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
     async def _needs_login(request: Request, exc: admin.NeedsLogin):
         if request.headers.get("hx-request"):
             return Response(status_code=401, headers={"HX-Redirect": "/admin/login"})
-        return RedirectResponse("/admin/login", status_code=303)
+        return RedirectResponse(admin.login_url(_return_after_login(request)), status_code=303)
 
     @app.exception_handler(StarletteHTTPException)
     async def _http_error(request: Request, exc: StarletteHTTPException):
@@ -154,6 +164,7 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
 
     app.mount("/static", StaticFiles(directory=str(Path(__file__).parent / "static")), name="static")
     app.include_router(admin.router)
+    app.include_router(admin_passkeys.router)
     app.include_router(api.router)
     app.include_router(guest.router)
     app.include_router(forwardauth.router)

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import AsyncIterator
+from datetime import timedelta
 
 from fastapi import Request
 from sqlmodel import Session, col, select
@@ -19,10 +20,13 @@ from .models import (
     Device,
     DeviceType,
     Event,
+    PasskeyCredential,
+    PasskeyStatus,
     Person,
     UnidentifiedDevice,
     access_level_of,
     iso,
+    utcnow,
 )
 
 
@@ -94,6 +98,83 @@ def approvals_view(session: Session, status: str | None = "pending") -> list[dic
     if status:
         q = q.where(ApprovalRequest.status == status)
     return [request_payload(r) for r in session.exec(q).all()]
+
+
+def passkey_view(session: Session, passkeys, cred: PasskeyCredential) -> dict:
+    """A passkey request as the API and Home Assistant see it. Deliberately without the confirm code, the
+    WebAuthn credential id and the public key."""
+    person = session.get(Person, cred.person_uid)
+    return {
+        "id": cred.id,
+        "person_uid": cred.person_uid,
+        "person_name": person.display_name if person else "",
+        "credential_name": cred.name,
+        "kind": cred.kind,
+        "status": cred.status,
+        "created_at": iso(cred.created_at),
+        "expires_at": iso(cred.expires_at) if cred.expires_at else None,
+        "admin_url": passkeys.admin_url(cred.id),
+    }
+
+
+def pending_passkeys(session: Session) -> list[PasskeyCredential]:
+    """Requests waiting for an admin: pending and not past their deadline, oldest first."""
+    return list(
+        session.exec(
+            select(PasskeyCredential)
+            .where(PasskeyCredential.status == PasskeyStatus.pending.value, col(PasskeyCredential.expires_at) > utcnow())
+            .order_by(col(PasskeyCredential.created_at))
+        ).all()
+    )
+
+
+def passkeys_view(session: Session, passkeys, status: str = "pending") -> list[dict]:
+    if status == PasskeyStatus.pending.value:
+        rows = pending_passkeys(session)
+    else:
+        rows = list(
+            session.exec(
+                select(PasskeyCredential)
+                .where(PasskeyCredential.status == status)
+                .order_by(col(PasskeyCredential.created_at).desc())
+                .limit(200)
+            ).all()
+        )
+    return [passkey_view(session, passkeys, c) for c in rows]
+
+
+KIND_TEXT = {
+    "first": "This person's first passkey.",
+    "additional": "An additional passkey; they already have an approved one.",
+    "replacement": "A replacement: their earlier passkeys were reset or lost.",
+}
+
+
+def review_view(session: Session, st, cred: PasskeyCredential) -> dict:
+    """What the admin needs to see before deciding on a request (design 12.1 and 12.2)."""
+    person = session.get(Person, cred.person_uid)
+    device = session.exec(select(Device).where(Device.mac == cred.request_mac)).first() if cred.request_mac else None
+    own = device is not None and device.person_uid == cred.person_uid
+    first_seen = cred.request_device_first_seen
+    recent = first_seen is not None and cred.created_at - first_seen < timedelta(seconds=st.passkey_new_device_warning_seconds)
+    return {
+        "cred": cred,
+        "person": person,
+        "device": device,
+        "own_device": own,
+        "tracked_phone": own and device.type == "phone" and not device.revoked and not device.blocked,
+        "first_seen": first_seen,
+        "new_device": recent,
+        "warning_hours": max(1, st.passkey_new_device_warning_seconds // 3600),
+        "kind_text": KIND_TEXT.get(cred.kind, ""),
+        "pending": cred.status == PasskeyStatus.pending.value,
+        "open": cred.status == PasskeyStatus.pending.value and cred.expires_at is not None and cred.expires_at > utcnow(),
+    }
+
+
+def dashboard_requests(session: Session, st) -> list[dict]:
+    """The pending passkey requests for the dashboard block."""
+    return [review_view(session, st, c) for c in pending_passkeys(session)]
 
 
 def status_view(session: Session) -> dict:

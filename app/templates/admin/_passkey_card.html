@@ -1,0 +1,57 @@
+{% if not cred %}
+<div class="empty">That passkey request doesn't exist. It may have been removed with the person or by a reset.</div>
+{% else %}
+<article class="approval">
+  <div class="chips">
+    <span class="who">{{ person.display_name if person else 'Unknown person' }}</span>
+    <span class="pill warn">{{ cred.kind }}</span>
+    <span class="pill {{ 'ok' if cred.status == 'approved' else ('warn' if cred.status == 'pending' else 'bad') }}">{{ cred.status }}</span>
+    {% if pending %}<span class="exp">{% if open %}expires in {{ cred.expires_at|until }}{% else %}expired{% endif %}</span>{% endif %}
+  </div>
+  <p class="sub" style="margin:0">{{ kind_text }}</p>
+  <div class="meta">
+    <span>Passkey name <b>{{ cred.name }}</b></span>
+    <span>Confirm code <b class="mono">{{ cred.confirm_code }}</b></span>
+    <span>Requested {{ cred.created_at|utc }} ({{ cred.created_at|ago }})</span>
+    {% if cred.expires_at %}<span>Request expires {{ cred.expires_at|utc }}</span>{% endif %}
+    <span>Browser: {{ cred.user_agent|device_hint }}</span>
+    {% if cred.request_ip %}<span class="mono">{{ cred.request_ip }}</span>{% endif %}
+  </div>
+
+  <h3 style="margin:4px 0 0;font-size:.95rem">Requesting device</h3>
+  <div class="meta">
+    {% if device %}
+    <span>Device <b>{{ device.label }}</b> ({{ device.type }})</span>
+    <span class="mono">{{ device.mac }}</span>
+    {% if own_device %}
+    <span>{% if tracked_phone %}<span class="pill ok">Their tracked phone</span>{% else %}<span class="pill off">Not their tracked phone</span>{% endif %}</span>
+    {% else %}
+    <span><span class="pill bad">Registered to a different person</span></span>
+    {% endif %}
+    {% else %}
+    <span><span class="pill bad">Not a registered device</span> {% if cred.request_mac %}<span class="mono">{{ cred.request_mac }}</span>{% endif %}</span>
+    {% endif %}
+    <span>First registered {% if first_seen %}{{ first_seen|utc }} ({{ first_seen|ago }}){% else %}unknown{% endif %}</span>
+  </div>
+  {% if new_device %}
+  <div class="flash warn" role="alert">This device was registered less than {{ warning_hours }} hour{{ '' if warning_hours == 1 else 's' }} before the passkey request. Be extra careful: a new device asking for a passkey is how someone with a borrowed or guessed sign-in would try to get in.</div>
+  {% endif %}
+
+  {% if pending %}
+  <div class="flash warn" role="note">The code only shows that the request came from the screen displaying it; it does not show who is holding that screen. Confirm with the person over a channel you start yourself (in person, or a call to the number stored in their contact) before approving.</div>
+  {% if open %}
+  <div class="chips">
+    <button class="chip primary" hx-post="/admin/passkeys/{{ cred.id }}/approve" hx-target="#flash">Approve this passkey</button>
+    <button class="chip danger" hx-post="/admin/passkeys/{{ cred.id }}/deny" hx-target="#flash"
+      hx-confirm="Deny this passkey request from {{ person.display_name if person else 'this person' }}? They would have to ask again.">Deny</button>
+  </div>
+  {% endif %}
+  {% else %}
+  <div class="meta">
+    <span>Decided {% if cred.decided_at %}{{ cred.decided_at|utc }}{% else %}-{% endif %}{% if cred.decided_by %} by {{ cred.decided_by }}{% endif %}</span>
+    {% if cred.revoked_at %}<span>Revoked {{ cred.revoked_at|utc }}{% if cred.revoke_reason %} ({{ cred.revoke_reason }}){% endif %}</span>{% endif %}
+  </div>
+  {% endif %}
+  <p class="sub" style="margin:0"><a href="/admin/people/{{ cred.person_uid }}/passkeys">All passkeys and sessions of {{ person.display_name if person else 'this person' }}</a></p>
+</article>
+{% endif %}

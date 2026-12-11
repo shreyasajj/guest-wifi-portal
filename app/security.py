@@ -78,6 +78,20 @@ def current_admin(request: Request) -> dict | None:
     return request.session.get("admin")
 
 
+NEXT_MAX = 300
+NEXT_REFUSED = ("/admin/login", "/admin/logout", "/admin/oidc/")
+
+
+def safe_admin_next(value: str | None) -> str:
+    """Where to send an admin after signing in: only a same-origin path under /admin/ ("" otherwise).
+    The sign-in pages themselves are refused so a link can't loop."""
+    if not value or len(value) > NEXT_MAX or not value.startswith("/admin/") or value.startswith(NEXT_REFUSED):
+        return ""
+    if any(ord(ch) < 32 or ord(ch) == 127 or ch == "\\" for ch in value):
+        return ""
+    return value
+
+
 def _bearer(request: Request) -> str:
     auth = request.headers.get("authorization", "")
     return auth[7:].strip() if auth.lower().startswith("bearer ") else ""

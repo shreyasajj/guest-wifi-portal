@@ -1,0 +1,27 @@
+{% if not requests %}
+<div class="empty">No passkey requests are waiting.</div>
+{% else %}
+<div class="approvals">
+{% for r in requests %}{% set cred = r.cred %}
+  <article class="approval">
+    <div class="chips">
+      <span class="who">{{ r.person.display_name if r.person else 'Unknown person' }}</span>
+      <span class="pill warn">{{ cred.kind }}</span>
+      {% if r.new_device %}<span class="pill bad" title="Registered less than {{ r.warning_hours }} h before the request">New device</span>{% endif %}
+      <span class="exp">expires in {{ cred.expires_at|until }}</span>
+    </div>
+    <div class="meta">
+      <span>Passkey <b>{{ cred.name }}</b></span>
+      <span>Confirm code <b class="mono">{{ cred.confirm_code }}</b></span>
+      <span>{{ r.device.label if r.device else (cred.user_agent|device_hint) }}</span>
+      <span>{{ cred.created_at|ago }}</span>
+    </div>
+    <div class="chips">
+      <a class="chip primary" href="/admin/passkeys/{{ cred.id }}">Review and decide</a>
+      <button class="chip danger" hx-post="/admin/passkeys/{{ cred.id }}/deny" hx-target="#flash"
+        hx-confirm="Deny this passkey request from {{ r.person.display_name if r.person else 'this person' }}? They would have to ask again.">Deny</button>
+    </div>
+  </article>
+{% endfor %}
+</div>
+{% endif %}

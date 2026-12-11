@@ -1,0 +1,9 @@
+{% extends "admin/base.html" %}
+{% block main %}
+<section class="panel">
+  <div class="panel-h"><h2>{{ person.display_name if found else 'Person not found' }}</h2><a class="actions" href="/admin/people">Back to people</a></div>
+  {% if not found %}<div class="empty">No such person.</div>{% else %}
+  <div hx-get="/admin/people/{{ uid }}/passkeys/block" hx-trigger="refresh from:body, sse:passkey_requested, sse:passkey_approved, sse:passkey_denied, sse:passkey_expired, sse:passkey_cancelled, sse:passkey_revoked, sse:passkeys_reset, sse:app_session_started, sse:app_session_revoked">{% include "admin/_person_passkeys.html" %}</div>
+  {% endif %}
+</section>
+{% endblock %}
