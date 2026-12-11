@@ -29,7 +29,7 @@ import json
 import logging
 import re
 import secrets
-import unicodedata
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
@@ -58,6 +58,7 @@ from .models import (
     TransactionStatus,
     utcnow,
 )
+from .paths import ascii_path, bad_path, clean_path, dot_segment, has_control
 from .security import _in_any
 
 log = logging.getLogger(__name__)
@@ -99,11 +100,13 @@ class SignInError(Exception):
 
 @dataclass(frozen=True)
 class SignedIn:
-    """A completed sign-in: the new session, its cookie value and the validated path to return to."""
+    """A completed sign-in: the new session, its cookie value, the validated path to return to and what
+    `respond` built from them."""
 
     row: AppSession
     token: str
     return_to: str
+    response: Any = None
 
 
 @dataclass(frozen=True)
@@ -128,19 +131,6 @@ def hostname_of(host: str | None) -> str:
     return value if HOSTNAME.fullmatch(value) else ""
 
 
-def _has_control(value: str) -> bool:
-    return any(unicodedata.category(ch)[0] == "C" for ch in value)
-
-
-def _bad_path(value: str) -> bool:
-    """Not a plain same-origin path: missing leading slash, scheme-relative, backslash, control chars."""
-    return not value.startswith("/") or value.startswith("//") or "\\" in value or _has_control(value)
-
-
-def _dot_segment(path: str) -> bool:
-    return any(segment in (".", "..") for segment in path.split("/"))
-
-
 def _under(path: str, prefix: str) -> bool:
     """`path` is `prefix` or below it, on a path-segment boundary (`/app` matches `/app/x`, not `/apple`)."""
     base = prefix.rstrip("/")
@@ -152,21 +142,21 @@ def validate_return_path(app: ProtectedApp, rt: Any) -> str:
     (leading "/", not "//", no backslash, no control characters, no "." or ".." segment, not encoded
     twice, at most 2000 characters), not under /_guest_auth/ and under one of the application's return
     prefixes. The raw and the percent-decoded form are both checked, so nothing can normalise into
-    /_guest_auth/."""
+    /_guest_auth/. The result is pure ASCII: other characters are percent-encoded (UTF-8), so it always
+    fits in a Location header."""
     if not isinstance(rt, str) or len(rt) > RETURN_PATH_MAX:
         return "/"
-    path = rt.split("?", 1)[0].split("#", 1)[0]
-    decoded = unquote(path)
-    if _bad_path(rt) or _bad_path(decoded) or unquote(decoded) != decoded:
+    parts = clean_path(rt)
+    if parts is None:
         return "/"
-    if _dot_segment(path) or _dot_segment(decoded):
-        return "/"
+    path, decoded = parts
     for candidate in (path, decoded):
         if _under(candidate.lower(), CALLBACK_PREFIX):
             return "/"
     if not any(_under(path, p) and _under(decoded, p) for p in app.return_prefixes):
         return "/"
-    return rt
+    encoded = ascii_path(rt)
+    return encoded if len(encoded) <= RETURN_PATH_MAX else "/"
 
 
 class ProtectedAppService:
@@ -192,7 +182,7 @@ class ProtectedAppService:
         for name, limit in (("name", 80), ("description", 300), ("icon", 16)):
             if name in fields:
                 text = " ".join(str(fields[name] or "").split())
-                if _has_control(text) or len(text) > limit:
+                if has_control(text) or len(text) > limit:
                     raise AppConfigError(name, f"at most {limit} printable characters")
                 out[name] = text
         if "hostname" in fields:
@@ -248,10 +238,10 @@ class ProtectedAppService:
                     continue
                 if (
                     len(p) > PREFIX_MAX
-                    or _bad_path(p)
-                    or _bad_path(unquote(p))
-                    or _dot_segment(p)
-                    or _dot_segment(unquote(p))
+                    or bad_path(p)
+                    or bad_path(unquote(p))
+                    or dot_segment(p)
+                    or dot_segment(unquote(p))
                     or _under(p.lower(), CALLBACK_PREFIX)
                 ):
                     raise AppConfigError("return_prefixes", "paths starting with '/', not '//' and not under /_guest_auth/")
@@ -704,12 +694,16 @@ class ProtectedAppService:
         user_agent: str | None,
         presented_token: str | None = None,
         now: datetime | None = None,
+        respond: Callable[[str, str], Any] | None = None,
     ) -> SignedIn:
         """The callback: the transaction belongs to this application and is authenticated, the state cookie
         matches, the code is consumed, and the caller's device still belongs to the transaction's person,
         who is still elevated and in the audience, with the same identity generation and a still-approved
         credential. A still-valid session presented for this application is revoked (rotation). One write
-        transaction. On any failure the transaction is cancelled and SignInError raised."""
+        transaction. On any failure the transaction is cancelled and SignInError raised.
+
+        `respond(return_to, token)` builds the caller's answer inside the same transaction, so a failure
+        to build it rolls back the session too (no live session without a cookie to carry it)."""
         now = now or utcnow()
         try:
             if not (tx_id and code and state and person_uid and mac) or max(len(tx_id), len(code), len(state)) > TOKEN_MAX:
@@ -745,12 +739,13 @@ class ProtectedAppService:
                         actor="guest",
                     )
                 row, token = self.create_session(session, current, tx, ip=ip, mac=mac, user_agent=user_agent, now=now)
+                response = respond(tx.return_to, token) if respond else None
         except SignInError as exc:
             self.cancel_transaction(session, tx_id)
             log.info("sign-in to %s refused: %s", app.app_id, exc.reason)
             raise
         publish_deferred(self.bus, session)
-        return SignedIn(row, token, tx.return_to)
+        return SignedIn(row, token, tx.return_to, response)
 
     # ---------------------------------------------------------- sessions
     def check_session(

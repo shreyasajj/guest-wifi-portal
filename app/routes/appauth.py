@@ -138,6 +138,14 @@ async def callback(request: Request, tx: str = "", code: str = "") -> Response:
             subject = await identify(svc, session, ip)
             if not subject.eligible or not svc.protected.in_app_networks(app, ip):
                 raise SignInError(f"device_{subject.reason}" if not subject.eligible else "outside_app_networks")
+
+            def respond(return_to: str, token: str) -> Response:
+                # Built inside the sign-in transaction: if this fails, the session is never created.
+                response = Response(status_code=303, headers={**HEADERS, "Location": f"https://{app.hostname}{return_to}"})
+                response.set_cookie(session_name, token, max_age=app.session_absolute_seconds, **_cookie_attrs(request))
+                _clear(request, response, state_name)
+                return response
+
             signed_in = svc.protected.complete_sign_in(
                 session,
                 app,
@@ -149,6 +157,7 @@ async def callback(request: Request, tx: str = "", code: str = "") -> Response:
                 ip=ip,
                 user_agent=request.headers.get("user-agent"),
                 presented_token=request.cookies.get(session_name),
+                respond=respond,
             )
     except _NotHere:
         return _not_found()
@@ -164,11 +173,7 @@ async def callback(request: Request, tx: str = "", code: str = "") -> Response:
         with contextlib.suppress(Exception), session_scope() as session:  # the database may be the problem
             svc.protected.cancel_transaction(session, tx)
         return _message(503, "Not available", UNAVAILABLE, again=True)
-    location = f"https://{app.hostname}{signed_in.return_to}"
-    response = Response(status_code=303, headers={**HEADERS, "Location": location})
-    response.set_cookie(session_name, signed_in.token, max_age=app.session_absolute_seconds, **_cookie_attrs(request))
-    _clear(request, response, state_name)
-    return response
+    return signed_in.response
 
 
 LOGOUT_FORM = (

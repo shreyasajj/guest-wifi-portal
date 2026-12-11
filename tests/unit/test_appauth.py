@@ -257,6 +257,42 @@ async def test_callback_fails_closed(world, services, session, monkeypatch):
     assert world.get(redirect).status_code == 503
 
 
+async def test_callback_with_a_non_ascii_return_path(world, session):
+    r = world.sign_in(rt="/\u20ac")  # sent as rt=/%E2%82%AC
+    assert r.status_code == 303 and r.headers["location"] == "https://lock.home.example/%E2%82%AC"
+    assert txs(session)[0].return_to == "/%E2%82%AC"
+    bare = world.get(f"https://{APP_HOST}/_guest_auth/start?rt=%E2%82%AC")  # no leading slash
+    assert bare.status_code == 302
+    assert txs(session)[-1].return_to == "/"
+
+
+async def test_raw_non_ascii_forwarded_uri_signs_in_and_returns_home(world, session):
+    redirect = world.verify(**{"X-Forwarded-Uri": "/\u20ac".encode()})
+    assert redirect.status_code == 302
+    start = world.get(redirect.headers["location"])
+    assert start.status_code == 302
+    verified = world.ceremony(world.tx_from(start))
+    done = world.get(verified.json()["redirect"])
+    assert done.status_code == 303 and done.headers["location"].isascii()
+    assert world.verify().status_code == 200
+
+
+async def test_callback_that_cannot_build_its_answer_creates_no_session(world, session, monkeypatch):
+    from app.routes import appauth
+
+    _tx, redirect = await authenticated(world)
+
+    def broken(request):
+        raise UnicodeEncodeError("latin-1", "\u20ac", 0, 1, "ordinal not in range")
+
+    monkeypatch.setattr(appauth, "_cookie_attrs", broken)
+    r = world.get(redirect)
+    assert r.status_code == 503 and "set-cookie" not in r.headers
+    session.expire_all()
+    assert session.exec(select(AppSession)).all() == []
+    assert txs(session)[0].status == "cancelled"
+
+
 async def test_callback_rotates_a_presented_session(world, session):
     world.sign_in()
     first = world.cookie()

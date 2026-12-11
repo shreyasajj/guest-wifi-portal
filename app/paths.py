@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 import unicodedata
-from urllib.parse import unquote
+from urllib.parse import quote, unquote
+
+# Every printable ASCII character stays as it is; anything else is percent-encoded as UTF-8.
+_ASCII_PRINTABLE = "".join(chr(c) for c in range(0x20, 0x7F))
+
 
 def has_control(value: str) -> bool:
     return any(unicodedata.category(ch)[0] == "C" for ch in value)
@@ -31,3 +35,7 @@ def clean_path(value: str) -> tuple[str, str] | None:
         return None
     return path, decoded
 
+
+def ascii_path(value: str) -> str:
+    """`value` with every non-ASCII character percent-encoded (UTF-8), so it fits in a Location header."""
+    return quote(value, safe=_ASCII_PRINTABLE)

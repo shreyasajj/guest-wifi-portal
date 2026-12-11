@@ -167,6 +167,12 @@ def test_digest():
         ("/files/100%25", ["/"], "/files/100%25"),
         ("/x?next=/../_guest_auth/", ["/"], "/x?next=/../_guest_auth/"),
         ("/ap%70/x", ["/app"], "/"),
+        # Pure ASCII out: anything else is percent-encoded (UTF-8), existing escapes are kept.
+        ("/%E2%82%AC", ["/"], "/%E2%82%AC"),
+        ("/\u20ac", ["/"], "/%E2%82%AC"),
+        ("/caf\u00e9?q=\u00e9#\u00e9", ["/"], "/caf%C3%A9?q=%C3%A9#%C3%A9"),
+        ("/\u20ac" * 300, ["/"], "/"),  # too long once encoded
+        ("/\u200b/x", ["/"], "/"),  # format character
     ],
 )
 def test_validate_return_path(rt, prefixes, expected):
