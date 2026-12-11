@@ -202,7 +202,9 @@ Names must be letters, digits, `_ . @ -`; URLs must be `http(s)://host[:port]` w
 
 How the guest sees a refusal: for a non-2xx answer the reference says "the response from the authentication server is returned" to the client. That is how the portal's `302` (to sign in), `401`, `403` pages and `503` reach the browser as they are.
 
-If Traefik can't reach the portal at all, the request fails and the website is not served. What status Traefik uses for that is **not verified**; you don't need it, because nothing is allowed through.
+If Traefik can't reach the portal at all, Traefik answers 500 and the website is not served.
+
+These behaviours are checked by `tests/integration/test_traefik.py`, which loads the generator's output into a real Traefik v3.6 container: the generated routers and middlewares load without errors (file provider and Docker labels); the `/_guest_auth/` router wins over the website router and skips ForwardAuth; a 302 from the portal reaches the browser with its `Location` and `Set-Cookie`; 401, 403 and 503 reach the browser and the website is not called; a client's own `X-Forwarded-For`, `X-Forwarded-Host`, `X-Forwarded-Uri`, `X-Guest-Access` and `X-Guest-Name` are replaced, not passed on; and dotted or encoded variants of the `/_guest_auth/` path never reach the website without a ForwardAuth call. The header results hold for an entrypoint without `forwardedHeaders.trustedIPs` or `insecure`; if your entrypoint sets either, run the manual checklist items for forged headers on your own Traefik.
 
 ## Router priority
 
