@@ -88,13 +88,17 @@ async def request_for(services, session, opn, *, contact=None, mac=None, ip=None
 @pytest.mark.parametrize(
     "value",
     [None, "", "/", "/admin", "//evil.example/", "https://evil.example/", "/adminx/y", "/admin/login", "/admin/logout",
-     "/admin/oidc/login", "/admin/a\\b", "/admin/a\nb", "/admin/a\x7fb", "/admin/" + "a" * 300],
+     "/admin/oidc/login", "/admin/a\\b", "/admin/a\nb", "/admin/a\x7fb", "/admin/" + "a" * 300,
+     "/admin/../api/status", "/admin/..//x", "/admin/./x", "/admin/x/..", "/admin/%2e%2e/x", "/admin/%2E%2E/api/status",
+     "/admin/%252e%252e/x", "/admin/%5C/x", "/admin/%0A/x", "/admin/%6Cogin", "/admin%2F..%2Fapi"],
 )  # fmt: skip
 def test_next_is_refused(value):
     assert safe_admin_next(value) == ""
 
 
-@pytest.mark.parametrize("value", ["/admin/passkeys/abc", "/admin/people/u1/passkeys", "/admin/apps?x=1"])
+@pytest.mark.parametrize(
+    "value", ["/admin/passkeys/abc", "/admin/people/u1/passkeys", "/admin/apps?x=1", "/admin/apps?next=/../x", "/admin/.x/..y"]
+)
 def test_next_is_accepted(value):
     assert safe_admin_next(value) == value
 

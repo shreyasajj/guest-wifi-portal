@@ -9,6 +9,8 @@ import secrets
 
 from fastapi import HTTPException, Request
 
+from .paths import clean_path
+
 _CSRF_KEY = "csrf"
 
 
@@ -84,10 +86,13 @@ NEXT_REFUSED = ("/admin/login", "/admin/logout", "/admin/oidc/")
 
 def safe_admin_next(value: str | None) -> str:
     """Where to send an admin after signing in: only a same-origin path under /admin/ ("" otherwise).
+    The path must already be in its final form: no "." or ".." segment and no double encoding, in the
+    raw or the percent-decoded form, no backslash or control character, and both forms under /admin/.
     The sign-in pages themselves are refused so a link can't loop."""
-    if not value or len(value) > NEXT_MAX or not value.startswith("/admin/") or value.startswith(NEXT_REFUSED):
+    if not value or len(value) > NEXT_MAX:
         return ""
-    if any(ord(ch) < 32 or ord(ch) == 127 or ch == "\\" for ch in value):
+    parts = clean_path(value)
+    if parts is None or not all(p.startswith("/admin/") and not p.startswith(NEXT_REFUSED) for p in parts):
         return ""
     return value
 
