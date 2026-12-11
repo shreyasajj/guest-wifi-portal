@@ -42,16 +42,16 @@
 </div>
 {% endif %}
 {% if recent %}
-<div class="table-wrap"><table>
+<div class="table-wrap"><table class="stack">
   <thead><tr><th>Recently decided</th><th>Result</th><th>By</th><th>When</th><th>Notes</th></tr></thead>
   <tbody>
   {% for r in recent %}
   <tr>
-    <td>{{ r.contact_name }}</td>
-    <td><span class="pill {{ 'ok' if r.status.startswith('approved') else ('bad' if r.status == 'denied' else 'off') }}">{{ r.status.replace('_', ' ') }}</span></td>
-    <td>{{ (r.decided_by or '').replace('_', ' ') }}</td>
-    <td>{{ r.decided_at|ago }}</td>
-    <td>{% if r.error %}<span class="review">{{ r.error }}</span>{% elif r.note %}<span class="review">{{ r.note }}</span>{% endif %}</td>
+    <td data-label="Recently decided">{{ r.contact_name }}</td>
+    <td data-label="Result"><span class="pill {{ 'ok' if r.status.startswith('approved') else ('bad' if r.status == 'denied' else 'off') }}">{{ r.status.replace('_', ' ') }}</span></td>
+    <td data-label="By">{{ (r.decided_by or '').replace('_', ' ') }}</td>
+    <td data-label="When">{{ r.decided_at|ago }}</td>
+    <td data-label="Notes">{% if r.error %}<span class="review">{{ r.error }}</span>{% elif r.note %}<span class="review">{{ r.note }}</span>{% endif %}</td>
   </tr>
   {% endfor %}
   </tbody>

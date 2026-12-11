@@ -1,19 +1,19 @@
 {% if not devices %}<div class="empty">No devices yet.</div>{% else %}
-<div class="table-wrap"><table>
+<div class="table-wrap"><table class="stack">
 <thead><tr><th>Device</th><th>Owner</th><th>MAC</th><th>IP</th><th>First seen</th><th>Last seen</th><th>Status</th><th></th></tr></thead>
 <tbody>
 {% for d in devices %}{% set p = people.get(d.person_uid) %}
 <tr>
-  <td><b>{{ d.label }}</b><br><small style="color:var(--muted)">{{ d.type|capitalize }}{% if d.type == 'phone' and not d.revoked %} · tracked{% endif %}</small></td>
-  <td>{{ p.display_name if p else '—' }}{% if p and p.access_level == 'elevated' %} <span class="pill warn" title="Inherited from the owner">Elevated</span>{% elif p %} <span class="pill off" title="Inherited from the owner">Standard</span>{% endif %}</td>
-  <td class="mono">{{ d.mac }}{% if d.mac|is_private %} <span class="pill off" title="Locally administered (private/randomized) address">private</span>{% endif %}</td>
-  <td class="mono">{{ d.current_ip or '—' }}</td>
-  <td>{{ d.first_seen.strftime('%Y-%m-%d') }}</td>
-  <td>{{ d.last_seen|ago }}</td>
-  <td>{% if d.blocked or (p and p.blocked) %}<span class="pill bad">Blocked</span>
+  <td data-label="Device"><b>{{ d.label }}</b><br><small style="color:var(--muted)">{{ d.type|capitalize }}{% if d.type == 'phone' and not d.revoked %} · tracked{% endif %}</small></td>
+  <td data-label="Owner">{{ p.display_name if p else '—' }}{% if p and p.access_level == 'elevated' %} <span class="pill warn" title="Inherited from the owner">Elevated</span>{% elif p %} <span class="pill off" title="Inherited from the owner">Standard</span>{% endif %}</td>
+  <td data-label="MAC" class="mono">{{ d.mac }}{% if d.mac|is_private %} <span class="pill off" title="Locally administered (private/randomized) address">private</span>{% endif %}</td>
+  <td data-label="IP" class="mono">{{ d.current_ip or '—' }}</td>
+  <td data-label="First seen">{{ d.first_seen.strftime('%Y-%m-%d') }}</td>
+  <td data-label="Last seen">{{ d.last_seen|ago }}</td>
+  <td data-label="Status">{% if d.blocked or (p and p.blocked) %}<span class="pill bad">Blocked</span>
       {% elif d.revoked %}<span class="pill bad" title="{{ d.revoke_reason or '' }}">{{ 'Expired' if (d.revoke_reason or '').startswith('expired') else 'Revoked' }}</span>
       {% elif d.online %}<span class="pill ok">Online</span>{% else %}<span class="pill off">Offline</span>{% endif %}</td>
-  <td style="text-align:right">
+  <td data-label="" style="text-align:right">
     {% if not d.revoked %}
     <div class="chips" style="justify-content:flex-end">
       <details><summary class="chip plain">Edit</summary>
