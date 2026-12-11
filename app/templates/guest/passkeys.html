@@ -1,0 +1,73 @@
+{% extends "guest/base.html" %}
+{% block title %}Passkeys · {{ site_name }}{% endblock %}
+{% block card %}
+<h1>Passkeys</h1>
+{% set labels = {"approved": "Approved", "pending": "Waiting for approval", "revoked": "Removed"} %}
+<div class="form"{% if state == "pending" %} data-pk-poll="/passkeys/status" data-pk-state="pending"{% endif %}>
+  {% if outcome %}<p class="alert warn" role="status">{{ outcome }}</p>{% endif %}
+
+  {% if state == "pending" %}
+  <p class="ttl">Your passkey is waiting for the administrator.</p>
+  {% if confirm_code %}
+  <p class="muted">When the administrator asks, read them this code:</p>
+  <p class="error-reference">{{ confirm_code }}</p>
+  {% else %}
+  <p class="muted">A passkey request from another device is waiting. If that was not you, tell the administrator.</p>
+  {% endif %}
+  <div class="spinner" role="progressbar" aria-label="Waiting for approval"></div>
+  <p class="note">Keep this page open. It updates once the passkey is approved.</p>
+  {% elif state == "approved" %}
+  <p class="ttl">Passkey set up.</p>
+  <p class="muted">You can use it to sign in to household services that ask for one.</p>
+  {% elif state == "locked" %}
+  <p class="ttl">Your passkeys need the administrator.</p>
+  <p class="muted">{{ lost_access }}</p>
+  {% else %}
+  <p class="ttl">Set up a passkey to securely access additional household services using Face ID, fingerprint, or your device PIN.</p>
+  <p class="muted">The administrator approves every new passkey before it works. This device will be recognized on this network.</p>
+  {% endif %}
+
+  {% if state == "none" %}
+  <div class="field"><div><label for="pk-name">Name (optional)</label><input id="pk-name" name="name" maxlength="60" autocomplete="off"></div></div>
+  <button class="btn" type="button" data-pk-register data-pk-options="/passkeys/register/options"
+          data-pk-verify="/passkeys/register/verify" data-pk-csrf="{{ csrf_token(request) }}" data-pk-name="#pk-name"
+          {% if tx %}data-pk-tx="{{ tx }}"{% endif %}>Set up passkey</button>
+  {% elif state == "approved" and not stepped %}
+  <button class="btn" type="button" data-pk-stepup data-pk-options="/passkeys/auth/options"
+          data-pk-verify="/passkeys/auth/verify" data-pk-csrf="{{ csrf_token(request) }}">Verify with your passkey to manage</button>
+  <p class="note">{{ lost_access }}</p>
+  {% elif state == "approved" %}
+  <div class="field"><div><label for="pk-name">Name for a new passkey (optional)</label><input id="pk-name" name="name" maxlength="60" autocomplete="off"></div></div>
+  <button class="btn ghost" type="button" data-pk-register data-pk-options="/passkeys/register/options"
+          data-pk-verify="/passkeys/register/verify" data-pk-csrf="{{ csrf_token(request) }}" data-pk-name="#pk-name">Add another passkey</button>
+  <p class="note">{{ lost_access }}</p>
+  {% endif %}
+
+  {% if stepped and credentials %}
+  <ul class="pk-list">
+    {% for c in credentials %}
+    <li>
+      <b>{{ c.name or "Passkey" }}</b>
+      <span class="muted">{{ labels.get(c.status, c.status|capitalize) }}
+        · added {{ c.created_at|ago }}{% if c.last_used_at %} · used {{ c.last_used_at|ago }}{% endif %}</span>
+      {% if c.status == "pending" %}
+      <form method="post" action="/passkeys/{{ c.id }}/cancel">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token(request) }}">
+        <button class="link-btn" type="submit">Cancel this request</button>
+      </form>
+      {% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+  {% elif not stepped and pending_here %}
+  <form method="post" action="/passkeys/{{ pending_id }}/cancel">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token(request) }}">
+    <button class="link-btn" type="submit">Cancel this request</button>
+  </form>
+  {% endif %}
+
+  <p class="note" data-pk-status role="status"></p>
+  <p class="muted"><a class="link-btn" href="/">Back</a></p>
+</div>
+{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', path='passkeys.js').path }}" defer></script>{% endblock %}

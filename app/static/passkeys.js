@@ -3,6 +3,8 @@
 //   <button data-pk-signin data-pk-tx data-pk-options data-pk-verify data-pk-csrf>  sign in (get())
 //   <button data-pk-register data-pk-options data-pk-verify data-pk-csrf [data-pk-tx]
 //           [data-pk-name="#input"]>                                                register (create())
+//   <button data-pk-stepup data-pk-options data-pk-verify data-pk-csrf>            step-up (get()) before managing
+//   <div data-pk-poll="/passkeys/status" data-pk-state="pending">                  reload when the state changes
 //   <p data-pk-status>                                                              messages
 //   <div data-pk-reload="15">                                                       reload every 15 s
 (function () {
@@ -159,6 +161,35 @@
       });
     });
   });
+
+  document.querySelectorAll("[data-pk-stepup]").forEach(function (btn) {
+    var d = btn.dataset;
+    ceremony(btn, function () {
+      return post(d.pkOptions, d.pkCsrf, {}).then(function (opts) {
+        return get(opts.options).then(function (response) {
+          return post(d.pkVerify, d.pkCsrf, { challenge_id: opts.challenge_id, response: response });
+        });
+      });
+    });
+  });
+
+  var poll = document.querySelector("[data-pk-poll]");
+  if (poll) {
+    var pollUrl = poll.getAttribute("data-pk-poll");
+    var seen = poll.getAttribute("data-pk-state");
+    var delay = 4000;
+    var check = function () {
+      fetch(pollUrl, { credentials: "same-origin", cache: "no-store" })
+        .then(function (r) { return r.json(); })
+        .then(function (data) {
+          if (data && data.state && data.state !== seen) { window.location.reload(); return; }
+          delay = 4000;
+          setTimeout(check, delay);
+        })
+        .catch(function () { delay = Math.min(delay * 2, 30000); setTimeout(check, delay); });
+    };
+    setTimeout(check, delay);
+  }
 
   var reload = document.querySelector("[data-pk-reload]");
   if (reload) {

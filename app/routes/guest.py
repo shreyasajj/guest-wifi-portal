@@ -24,6 +24,7 @@ from ..matching import Contact, Outcome, evaluate, mask_phone, normalize_phone
 from ..models import ApprovalRequest, ApprovalStatus, Device, DeviceType, Person
 from ..security import client_ip, csrf_protect
 from ..templating import templates
+from .passkeys import portal_prompt
 
 router = APIRouter()
 
@@ -113,6 +114,7 @@ async def index(request: Request, session: Session = Depends(get_session)):
                     already=True,
                     device=device,
                     name=person.display_name.split(" ")[0] if person else None,
+                    passkey=await portal_prompt(request, session),
                 )
     return _login(request)
 
@@ -459,4 +461,10 @@ async def device_submit(
         request.session.pop(VERIFIED, None)
         return _render(request, "guest/message.html", 403, heading="Sorry", message="Couldn't connect, try again later.")
     request.session.pop(VERIFIED, None)
-    return _render(request, "guest/done.html", device=result.device, name=contact.display_name.split(" ")[0])
+    return _render(
+        request,
+        "guest/done.html",
+        device=result.device,
+        name=contact.display_name.split(" ")[0],
+        passkey=await portal_prompt(request, session),
+    )
