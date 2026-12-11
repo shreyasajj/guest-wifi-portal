@@ -27,6 +27,29 @@ CSP = (
 )
 
 
+SECRET_QUERY_PREFIXES = ("/_guest_auth/", "/auth/passkey", "/passkeys")
+
+
+class SecretQueryFilter(logging.Filter):
+    """Drops the query string from uvicorn's access log line for the sign-in paths, whose query carries
+    transaction ids and authorization codes. uvicorn logs `'%s - "%s %s HTTP/%s" %d'` with args
+    (client_addr, method, full_path, http_version, status); anything else is left as it is."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        args = record.args
+        if isinstance(args, tuple) and len(args) >= 3 and isinstance(args[2], str):
+            path, sep, _ = args[2].partition("?")
+            if sep and path.startswith(SECRET_QUERY_PREFIXES):
+                record.args = (*args[:2], path, *args[3:])
+        return True
+
+
+def install_access_log_filter() -> None:
+    access = logging.getLogger("uvicorn.access")
+    if not any(isinstance(f, SecretQueryFilter) for f in access.filters):
+        access.addFilter(SecretQueryFilter())
+
+
 class PortalSessionMiddleware(SessionMiddleware):
     """The signed `gw_session` cookie, except on `/_guest_auth/*`: those routes run on a protected
     application's host and must never read or set the portal's session."""
@@ -45,6 +68,7 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
     # still print a line for every request (every /auth/verify check).
     for name in ("uvicorn", "uvicorn.error", "uvicorn.access"):
         logging.getLogger(name).setLevel(st.log_level.upper())
+    install_access_log_filter()
     init_engine(st.database_url)
     set_site_name(st.site_name)
     owns_services = services is None
