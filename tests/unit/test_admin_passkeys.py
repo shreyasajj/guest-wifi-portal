@@ -456,6 +456,77 @@ async def test_reset_without_a_recorded_login_time_counts_as_old_unless_the_rule
     assert "revoked" in done.text
 
 
+@pytest.mark.parametrize("reauth, expected", [(900, {"prompt": "login", "max_age": 900}), (0, {"prompt": "login"})])
+def test_oidc_sign_in_asks_the_provider_for_a_fresh_login(app, settings, reauth, expected):
+    settings.admin_sensitive_reauth_seconds = reauth
+    oidc = FakeOIDC()
+    app.state.oauth = FakeOAuth(oidc)
+    with TestClient(app, base_url="https://admin.home.example", client=(ADMIN_IP, 1)) as client:
+        client.get("/admin/oidc/login", follow_redirects=False)
+    assert oidc.params == expected
+
+
+def oidc_admin(app, **id_token):
+    """An admin browser signed in through OIDC whose (validated) ID token carries `id_token`'s claims."""
+    app.state.oauth = FakeOAuth(FakeOIDC({"userinfo": {"sub": "s1", "preferred_username": "maya", **id_token}}))
+    client = TestClient(app, base_url="https://admin.home.example", client=(ADMIN_IP, 1))
+    assert client.get("/admin/oidc/callback", follow_redirects=False).headers["location"] == "/admin"
+    return client
+
+
+@pytest.mark.parametrize("auth_time_ago", [10, 0, -300])  # -300: a clock ahead of ours counts as now
+async def test_reset_after_a_recent_oidc_sign_in(app, settings, services, session, opn, auth_time_ago):
+    _person, cred, _ = await request_for(services, session, opn, approve=True)
+    settings.admin_sensitive_reauth_seconds = 900
+    with oidc_admin(app, auth_time=int(time.time()) - auth_time_ago) as client:
+        assert "1 passkey(s) revoked" in post(client, "/admin/people/u1/passkeys/reset").text
+    session.expire_all()
+    assert session.get(PasskeyCredential, cred.id).status == "revoked"
+
+
+async def test_reset_after_an_old_oidc_sign_in_goes_back_through_sign_in(app, settings, services, session, opn):
+    """An identity provider session reused without a password: auth_time is old even though the portal
+    session is new, so Reset is refused."""
+    _person, cred, _ = await request_for(services, session, opn, approve=True)
+    settings.admin_sensitive_reauth_seconds = 900
+    with oidc_admin(app, auth_time=int(time.time()) - 3600) as client:
+        r = post(client, "/admin/people/u1/passkeys/reset")
+    assert r.history and r.history[0].headers["location"] == "/admin/login?next=/admin/people/u1/passkeys"
+    session.expire_all()
+    assert session.get(PasskeyCredential, cred.id).status == "approved"
+
+
+@pytest.mark.parametrize("claims", [{}, {"auth_time": None}, {"auth_time": "1700000000"}, {"auth_time": True}])
+async def test_reset_is_refused_when_the_provider_does_not_report_auth_time(app, settings, services, session, opn, claims):
+    _person, cred, _ = await request_for(services, session, opn, approve=True)
+    settings.admin_sensitive_reauth_seconds = 900
+    with oidc_admin(app, **claims) as client:
+        r = post(client, "/admin/people/u1/passkeys/reset")
+        assert r.headers["x-result-status"] == "403"
+        assert "identity provider did not report when you signed in" in texts(r)
+        assert client.get("/admin").status_code == 200  # the rest of the admin pages still work
+    session.expire_all()
+    assert session.get(PasskeyCredential, cred.id).status == "approved"
+    settings.admin_sensitive_reauth_seconds = 0  # the rule switched off: no sign-in time needed
+    with oidc_admin(app, **claims) as client:
+        assert "revoked" in post(client, "/admin/people/u1/passkeys/reset").text
+
+
+def test_password_sign_in_records_the_time_of_the_password_check(app, settings, monkeypatch):
+    monkeypatch.setattr("app.routes.admin.time.time", lambda: 1_800_000_000.5)
+    settings.admin_password_hash = PasswordHasher().hash("admin-test-password")
+    with TestClient(app, base_url="https://admin.home.example", client=(ADMIN_IP, 1)) as client:
+        sign_in(client, settings)
+        assert client.get("/admin").status_code == 200
+        raw = client.cookies.get("gw_session")
+    import base64
+    import json
+
+    data = json.loads(base64.b64decode(raw.split(".")[0]))
+    assert data["admin"]["login_at"] == 1_800_000_000 and data["admin"]["via"] == "password"
+    assert "login_time_unknown" not in data["admin"]
+
+
 async def test_reset_unknown_person(admin):
     assert (
         admin.post(

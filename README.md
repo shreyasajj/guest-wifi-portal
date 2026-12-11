@@ -792,6 +792,8 @@ OIDC_ALLOWED_GROUPS=admins
 
 Group membership is read from the ID token and the userinfo endpoint. Users outside `OIDC_ALLOWED_GROUPS` are refused.
 
+Every OIDC sign-in asks the identity provider for a fresh login (`prompt=login`, plus `max_age=ADMIN_SENSITIVE_REAUTH_SECONDS` unless that is `0`), and the portal takes your sign-in time from the ID token's `auth_time` claim, so an existing Authelia session does not count as a recent sign-in for **Reset passkeys**. The identity provider must honour `prompt`/`max_age` and send `auth_time` (Authelia 4.38 and later do); if `auth_time` is missing, Reset is refused with a message saying so, and the password sign-in still works.
+
 ---
 
 ## Home Assistant

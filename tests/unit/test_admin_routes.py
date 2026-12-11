@@ -94,11 +94,13 @@ class FakeOIDC:
         self.fail = fail
         self.userinfo_fails = userinfo_fails
         self.redirect_uri = None
+        self.params = None
 
-    async def authorize_redirect(self, request, redirect_uri):
+    async def authorize_redirect(self, request, redirect_uri, **params):
         from fastapi.responses import RedirectResponse
 
         self.redirect_uri = redirect_uri
+        self.params = params
         return RedirectResponse("https://auth.example.com/authorize", status_code=302)
 
     async def authorize_access_token(self, request):

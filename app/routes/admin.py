@@ -104,10 +104,20 @@ def login_url(next_url: str = "", error: str = "") -> str:
     return "/admin/login" + ("?" + "&".join(params) if params else "")
 
 
-def signed_in(request: Request, name: str, **extra) -> None:
-    """Start the admin session. `login_at` is what ADMIN_SENSITIVE_REAUTH_SECONDS is measured from."""
+def signed_in(request: Request, name: str, *, login_at: int | None = None, **extra) -> None:
+    """Start the admin session. `login_at` (default: now) is what ADMIN_SENSITIVE_REAUTH_SECONDS is
+    measured from."""
     request.session.clear()
-    request.session["admin"] = {"name": name, **extra, "login_at": int(time.time())}
+    request.session["admin"] = {"name": name, **extra, "login_at": int(time.time()) if login_at is None else login_at}
+
+
+def oidc_auth_time(id_token: dict) -> int | None:
+    """When the identity provider says the admin actually signed in: the ID token's `auth_time` (checked
+    by Authlib with the token's signature), never later than now. None when the token has no usable value."""
+    value = id_token.get("auth_time")
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return min(int(value), int(time.time()))
 
 
 # ------------------------------------------------------------------ auth
@@ -172,7 +182,12 @@ async def oidc_login(request: Request):
         if st.public_admin_url
         else str(request.url_for("oidc_callback"))
     )
-    return await oauth.oidc.authorize_redirect(request, redirect_uri)
+    # Always ask for a real sign-in: an existing identity provider session must not count as a fresh one
+    # for ADMIN_SENSITIVE_REAUTH_SECONDS. The callback takes the sign-in time from the ID token's auth_time.
+    extra = {"prompt": "login"}
+    if st.admin_sensitive_reauth_seconds > 0:
+        extra["max_age"] = st.admin_sensitive_reauth_seconds
+    return await oauth.oidc.authorize_redirect(request, redirect_uri, **extra)
 
 
 @router.get("/oidc/callback", name="oidc_callback")
@@ -185,6 +200,7 @@ async def oidc_callback(request: Request, session: Session = Depends(get_session
     try:
         token = await oauth.oidc.authorize_access_token(request)
         claims = dict(token.get("userinfo") or {})
+        auth_time = oidc_auth_time(claims)  # from the validated ID token, before userinfo can add anything
         try:
             claims.update(await oauth.oidc.userinfo(token=token))
         except Exception:  # noqa: BLE001 - userinfo is optional when the ID token has the claims
@@ -201,8 +217,17 @@ async def oidc_callback(request: Request, session: Session = Depends(get_session
         audit(session, "admin_login_failed", actor=name, detail={"via": "oidc", "reason": "group", "groups": groups})
         return RedirectResponse("/admin/login?error=Your+account+isn%27t+allowed+here", status_code=303)
     next_url = safe_admin_next(request.session.get("admin_next"))
-    signed_in(request, name, via="oidc", sub=claims.get("sub"))
-    audit(session, "admin_login", actor=name, detail={"via": "oidc", "ip": client_ip(request)})
+    if auth_time is None:
+        # Unknown sign-in time: counts as old, so sensitive actions are refused (see recent_login).
+        signed_in(request, name, via="oidc", sub=claims.get("sub"), login_at=0, login_time_unknown=True)
+    else:
+        signed_in(request, name, via="oidc", sub=claims.get("sub"), login_at=auth_time)
+    audit(
+        session,
+        "admin_login",
+        actor=name,
+        detail={"via": "oidc", "ip": client_ip(request), "auth_time_reported": auth_time is not None},
+    )
     return RedirectResponse(next_url or "/admin", status_code=303)
 
 

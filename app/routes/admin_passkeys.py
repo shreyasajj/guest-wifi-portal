@@ -164,6 +164,13 @@ async def person_block(uid: str, request: Request, admin: dict = Depends(require
     )
 
 
+AUTH_TIME_UNKNOWN = (
+    "Reset needs a recent sign-in, but your identity provider did not report when you signed in (no auth_time "
+    "in the ID token), so it can't be checked. Configure it to send auth_time and honour prompt=login and max_age, "
+    "or sign in with the admin password."
+)
+
+
 def recent_login(request: Request, admin: dict) -> bool:
     """True when the admin signed in within ADMIN_SENSITIVE_REAUTH_SECONDS (0 = no requirement). A session
     without a recorded sign-in time counts as old."""
@@ -181,6 +188,8 @@ def sign_in_again(request: Request, back_to: str) -> Response:
 @router.post("/people/{uid}/passkeys/reset", dependencies=[Depends(csrf_protect)])
 async def reset(uid: str, request: Request, admin: dict = Depends(require_admin), session: Session = Depends(get_session)):
     if not recent_login(request, admin):
+        if admin.get("login_time_unknown"):
+            return _flash("bad", AUTH_TIME_UNKNOWN, 403)
         return sign_in_again(request, f"/admin/people/{uid}/passkeys")
     person = session.get(Person, uid)
     if person is None:
