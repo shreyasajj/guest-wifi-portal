@@ -155,7 +155,17 @@ def test_digest():
         ("/" + "a" * 1999, ["/"], "/" + "a" * 1999),
         (None, ["/"], "/"),
         (["/x"], ["/"], "/"),
-        ("/app/%2E%2E/admin", ["/app"], "/app/%2E%2E/admin"),
+        ("/app/%2E%2E/admin", ["/app"], "/"),
+        ("/x/../_guest_auth/logout", ["/"], "/"),
+        ("/%2e%2e/_guest_auth/start", ["/"], "/"),
+        ("/%252e%252e/_guest_auth/start", ["/"], "/"),
+        ("/%252e%252e/x", ["/"], "/"),
+        ("/./x", ["/"], "/"),
+        ("/x/.", ["/"], "/"),
+        ("/x/..", ["/"], "/"),
+        ("/x/.hidden/..x/a.b", ["/"], "/x/.hidden/..x/a.b"),
+        ("/files/100%25", ["/"], "/files/100%25"),
+        ("/x?next=/../_guest_auth/", ["/"], "/x?next=/../_guest_auth/"),
         ("/ap%70/x", ["/app"], "/"),
     ],
 )
@@ -193,7 +203,7 @@ def test_create_app_normalizes(svc, session):
         return_prefixes="/a,\n/b, /a",
         allowed_networks="10.0.20.0/25, 10.0.20.200/32",
         session_absolute_seconds="600",
-        session_idle_seconds=60,
+        session_idle_seconds=120,
         reauth_seconds=300,
         enabled=0,
     )
@@ -206,7 +216,7 @@ def test_create_app_normalizes(svc, session):
     )
     assert app.return_prefixes == ["/a", "/b"]
     assert app.allowed_networks == "10.0.20.0/25,10.0.20.200/32"
-    assert (app.session_absolute_seconds, app.session_idle_seconds, app.reauth_seconds) == (600, 60, 300)
+    assert (app.session_absolute_seconds, app.session_idle_seconds, app.reauth_seconds) == (600, 120, 300)
 
 
 def test_name_defaults_to_the_id(svc, session):
@@ -233,13 +243,17 @@ def test_name_defaults_to_the_id(svc, session):
         ({"return_prefixes": ["/_guest_auth/"]}, "return_prefixes"),
         ({"return_prefixes": ["x"]}, "return_prefixes"),
         ({"return_prefixes": ["/" + "a" * 200]}, "return_prefixes"),
+        ({"return_prefixes": ["/a/../b"]}, "return_prefixes"),
+        ({"return_prefixes": ["/a/%2e%2e"]}, "return_prefixes"),
         ({"session_absolute_seconds": "abc"}, "session_absolute_seconds"),
-        ({"session_absolute_seconds": 59}, "session_absolute_seconds"),
+        ({"session_absolute_seconds": 119, "session_idle_seconds": 120}, "session_absolute_seconds"),
         ({"session_absolute_seconds": 31 * 86400}, "session_absolute_seconds"),
-        ({"session_idle_seconds": 59}, "session_idle_seconds"),
+        ({"session_idle_seconds": 119}, "session_idle_seconds"),
         ({"session_absolute_seconds": 600, "session_idle_seconds": 601}, "session_idle_seconds"),
         ({"reauth_seconds": -1}, "reauth_seconds"),
-        ({"session_absolute_seconds": 600, "session_idle_seconds": 60, "reauth_seconds": 601}, "reauth_seconds"),
+        ({"reauth_seconds": 1}, "reauth_seconds"),
+        ({"reauth_seconds": 59}, "reauth_seconds"),
+        ({"session_absolute_seconds": 600, "session_idle_seconds": 120, "reauth_seconds": 601}, "reauth_seconds"),
         ({"allowed_networks": "10.0.20.0/33"}, "allowed_networks"),
         ({"allowed_networks": "10.0.0.0/16"}, "allowed_networks"),
         ({"allowed_networks": "192.168.1.0/24"}, "allowed_networks"),
@@ -622,8 +636,8 @@ async def test_touch_writes_at_most_once_a_minute(services, svc, session, lock, 
     result = signed_in(services, session, lock, maya)
     row = result.row
     first = row.last_seen_at
-    assert not svc.touch(session, row, now=first + timedelta(seconds=30))
-    assert svc.touch(session, row, now=first + timedelta(seconds=61))
+    assert not svc.touch(session, lock, row, now=first + timedelta(seconds=30))
+    assert svc.touch(session, lock, row, now=first + timedelta(seconds=61))
     later = fresh(session, AppSession, row.id).last_seen_at
     assert later == first + timedelta(seconds=61)
     assert svc.check_session(session, lock, result.token, person_uid="u1", now=later + timedelta(seconds=1700)).ok
@@ -727,3 +741,29 @@ async def test_cleanup(services, svc, session, lock, maya, cred):
     assert svc.cleanup(session, now=later) == {"transactions": 4, "sessions": 2}
     assert [s.id for s in session.exec(select(AppSession)).all()] == [live.row.id]
     assert old.row.id
+
+
+def test_lifetime_bounds_accept_the_minimums(svc, session):
+    app = svc.create_app(
+        session,
+        actor="a",
+        app_id="short",
+        hostname="short.home.example",
+        session_absolute_seconds=120,
+        session_idle_seconds=120,
+        reauth_seconds=60,
+    )
+    assert (app.session_absolute_seconds, app.session_idle_seconds, app.reauth_seconds) == (120, 120, 60)
+    assert svc.update_app(session, "short", actor="a", reauth_seconds=0).reauth_seconds == 0
+
+
+async def test_touch_interval_is_half_a_short_idle_lifetime(services, svc, session, lock, maya, cred):
+    svc.update_app(session, "lock", actor="a", session_idle_seconds=120)
+    lock = svc.get_app(session, "lock")
+    row = signed_in(services, session, lock, maya).row
+    first = row.last_seen_at
+    assert svc.touch(session, lock, row, now=first + timedelta(seconds=60))  # min(60, 120 / 2)
+    svc.update_app(session, "lock", actor="a", session_idle_seconds=300)
+    lock = svc.get_app(session, "lock")
+    second = fresh(session, AppSession, row.id).last_seen_at
+    assert not svc.touch(session, lock, row, now=second + timedelta(seconds=59))

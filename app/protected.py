@@ -68,11 +68,12 @@ HOSTNAME = re.compile(rf"(?=.{{1,253}}$){_LABEL}(?:\.{_LABEL})+")
 CALLBACK_PREFIX = "/_guest_auth/"
 RETURN_PATH_MAX = 2000
 PREFIX_MAX = 200
-TOUCH_INTERVAL = timedelta(minutes=1)
+TOUCH_INTERVAL = timedelta(minutes=1)  # at most; shorter for short idle lifetimes (half the idle time)
 RETENTION = timedelta(days=1)
 START_WINDOW = timedelta(minutes=10)
 START_MAX = 30  # sign-in starts per client address in START_WINDOW
-SESSION_MIN_SECONDS = 60
+IDLE_MIN_SECONDS = 120
+REAUTH_MIN_SECONDS = 60
 SESSION_MAX_SECONDS = 30 * 86400
 TOKEN_MAX = 128
 OPEN = (TransactionStatus.started.value, TransactionStatus.authenticated.value)
@@ -136,6 +137,10 @@ def _bad_path(value: str) -> bool:
     return not value.startswith("/") or value.startswith("//") or "\\" in value or _has_control(value)
 
 
+def _dot_segment(path: str) -> bool:
+    return any(segment in (".", "..") for segment in path.split("/"))
+
+
 def _under(path: str, prefix: str) -> bool:
     """`path` is `prefix` or below it, on a path-segment boundary (`/app` matches `/app/x`, not `/apple`)."""
     base = prefix.rstrip("/")
@@ -144,14 +149,17 @@ def _under(path: str, prefix: str) -> bool:
 
 def validate_return_path(app: ProtectedApp, rt: Any) -> str:
     """The path to return to after sign-in, or "/" when `rt` is not acceptable: it must be a relative path
-    (leading "/", not "//", no backslash, no control characters, at most 2000 characters), not under
-    /_guest_auth/ and under one of the application's return prefixes. The raw and the percent-decoded
-    form are both checked."""
+    (leading "/", not "//", no backslash, no control characters, no "." or ".." segment, not encoded
+    twice, at most 2000 characters), not under /_guest_auth/ and under one of the application's return
+    prefixes. The raw and the percent-decoded form are both checked, so nothing can normalise into
+    /_guest_auth/."""
     if not isinstance(rt, str) or len(rt) > RETURN_PATH_MAX:
         return "/"
     path = rt.split("?", 1)[0].split("#", 1)[0]
     decoded = unquote(path)
-    if _bad_path(rt) or _bad_path(decoded):
+    if _bad_path(rt) or _bad_path(decoded) or unquote(decoded) != decoded:
+        return "/"
+    if _dot_segment(path) or _dot_segment(decoded):
         return "/"
     for candidate in (path, decoded):
         if _under(candidate.lower(), CALLBACK_PREFIX):
@@ -219,12 +227,12 @@ class ProtectedAppService:
         absolute = out.get("session_absolute_seconds", getattr(current, "session_absolute_seconds", 0))
         idle = out.get("session_idle_seconds", getattr(current, "session_idle_seconds", 0))
         reauth = out.get("reauth_seconds", getattr(current, "reauth_seconds", 0))
-        if not SESSION_MIN_SECONDS <= absolute <= SESSION_MAX_SECONDS:
-            raise AppConfigError("session_absolute_seconds", f"between {SESSION_MIN_SECONDS} and {SESSION_MAX_SECONDS}")
-        if not SESSION_MIN_SECONDS <= idle <= absolute:
-            raise AppConfigError("session_idle_seconds", "at least 60 and at most the absolute lifetime")
-        if not 0 <= reauth <= absolute:
-            raise AppConfigError("reauth_seconds", "0 (off) or at most the absolute lifetime")
+        if not IDLE_MIN_SECONDS <= absolute <= SESSION_MAX_SECONDS:
+            raise AppConfigError("session_absolute_seconds", f"between {IDLE_MIN_SECONDS} and {SESSION_MAX_SECONDS}")
+        if not IDLE_MIN_SECONDS <= idle <= absolute:
+            raise AppConfigError("session_idle_seconds", f"at least {IDLE_MIN_SECONDS} and at most the absolute lifetime")
+        if reauth != 0 and not REAUTH_MIN_SECONDS <= reauth <= absolute:
+            raise AppConfigError("reauth_seconds", f"0 (off), or {REAUTH_MIN_SECONDS} up to the absolute lifetime")
         if "allowed_networks" in fields:
             out["allowed_networks"] = self._networks_value(str(fields["allowed_networks"] or ""))
         return out
@@ -238,7 +246,14 @@ class ProtectedAppService:
                 p = p.strip()
                 if not p:
                     continue
-                if len(p) > PREFIX_MAX or _bad_path(p) or _bad_path(unquote(p)) or _under(p.lower(), CALLBACK_PREFIX):
+                if (
+                    len(p) > PREFIX_MAX
+                    or _bad_path(p)
+                    or _bad_path(unquote(p))
+                    or _dot_segment(p)
+                    or _dot_segment(unquote(p))
+                    or _under(p.lower(), CALLBACK_PREFIX)
+                ):
                     raise AppConfigError("return_prefixes", "paths starting with '/', not '//' and not under /_guest_auth/")
                 if p not in prefixes:
                     prefixes.append(p)
@@ -770,15 +785,16 @@ class ProtectedAppService:
                 return SessionCheck(False, reason, row)
         return SessionCheck(True, "ok", row)
 
-    def touch(self, session: Session, row: AppSession, now: datetime | None = None) -> bool:
-        """Record use (`last_seen_at`) at most once a minute."""
+    def touch(self, session: Session, app: ProtectedApp, row: AppSession, now: datetime | None = None) -> bool:
+        """Record use (`last_seen_at`) at most once a minute, or every half idle lifetime if that is shorter."""
         now = now or utcnow()
+        interval = min(TOUCH_INTERVAL, timedelta(seconds=app.session_idle_seconds / 2))
         res = session.execute(
             update(AppSession)
             .where(
                 col(AppSession.id) == row.id,
                 col(AppSession.revoked_at).is_(None),
-                col(AppSession.last_seen_at) <= now - TOUCH_INTERVAL,
+                col(AppSession.last_seen_at) <= now - interval,
             )
             .values(last_seen_at=now)
         )
