@@ -4,7 +4,7 @@ import pytest
 
 from app.carddav import CardDAVClient, ETagConflict, parse_vcard, set_bday_in_vcard
 
-from .fakes import BOOK, FakeCardDAV, vcard
+from ..fakes import BOOK, FakeCardDAV, vcard
 
 
 def client(dav: FakeCardDAV, **kw) -> CardDAVClient:

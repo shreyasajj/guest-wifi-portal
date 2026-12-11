@@ -2,7 +2,7 @@
 
 Each test drives the real app (guest pages, admin pages, Home Assistant API) plus the background
 workers (reconciler, presence) against the stateful OPNsense and CardDAV fakes, and checks that all
-of them agree at each step. Single features are covered by the unit tests in tests/."""
+of them agree at each step. Single features are covered by the unit tests in tests/unit/."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from app.models import ApprovalRequest, AuditLog, Device, Event, Person
 from app.workers import WorkerRunner, run_reconcile
 
 from ..conftest import GUEST_IP, GUEST_MAC, csrf
-from ..test_flow import login
+from ..unit.test_flow import login
 
 SECOND_IP, SECOND_MAC = "10.0.20.61", "aa:bb:cc:00:00:61"
 HAND_MAC = "aa:bb:cc:00:00:77"

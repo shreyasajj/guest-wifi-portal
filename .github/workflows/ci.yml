@@ -30,9 +30,11 @@ jobs:
       # Compiled from requirements-test.in with hashes; see the README's Development section.
       install: pip install -r requirements-test.txt
       source: app
-      # Unit tests alone must cover every line and branch of app/.
-      unit: tests --ignore=tests/component --ignore=tests/integration --cov-fail-under=100
-      # Whole guest lifecycles across the guest pages, admin pages, API and workers.
+      # One folder per level. tests/conftest.py and tests/fakes.py are shared by all of them.
+      # Unit tests: each module against mocked OPNsense and CardDAV. --cov-fail-under=100 makes the
+      # unit level alone cover every line and branch of app/ (the report gates count lines only).
+      unit: tests/unit --cov-fail-under=100
+      # Component tests: whole guest lifecycles across the guest pages, admin pages, API and workers.
       component: tests/component
       # The Docker image itself: built from the Dockerfile in each test job (layer cache shared) and
       # handed to the tests as CI_IMAGE. They start it and check health, privileges and assets.
@@ -49,6 +51,10 @@ jobs:
     uses: shreyasajj/ci/.github/workflows/report.yml@latest
     with:
       needs: ${{ toJSON(needs) }}
+      # Line coverage of app/: the unit level alone, and all levels together, must reach 100%.
+      gates: |
+        unit=100
+        combined=100
 
   version:
     needs: report

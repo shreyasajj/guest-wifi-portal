@@ -11,7 +11,7 @@ from sqlmodel import select
 from app.matching import Contact
 from app.models import ApprovalRequest, AuditLog, Event, utcnow
 
-from .conftest import GUEST_IP, GUEST_MAC, csrf
+from ..conftest import GUEST_IP, GUEST_MAC, csrf
 from .test_flow import login
 from .test_unknown_number import NEW_E164, new_contact_request, submit_name, to_name
 
@@ -297,7 +297,7 @@ def test_api_rejects_bad_settings(ha, body):
 def test_api_requires_token(app):
     from fastapi.testclient import TestClient
 
-    from .conftest import ADMIN_IP
+    from ..conftest import ADMIN_IP
 
     with TestClient(app, client=(ADMIN_IP, 1)) as c:
         assert c.get("/api/auto-approve").status_code == 401

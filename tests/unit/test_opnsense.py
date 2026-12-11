@@ -7,7 +7,7 @@ import respx
 
 from app.opnsense import AccessController, OPNsenseClient, OPNsenseError, _camel_action, parse_list_field
 
-from .fakes import ALIAS_UUID, ZONE_UUID, FakeOPNsense
+from ..fakes import ALIAS_UUID, ZONE_UUID, FakeOPNsense
 
 BASE = "https://opn.test/api"
 

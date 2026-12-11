@@ -20,7 +20,7 @@ from app.matching import Contact
 from app.models import ApprovalRequest, AuditLog, DecidedBy, Device, Event, LoginAttempt, Person, utcnow
 from app.routes import guest as guest_routes
 
-from .conftest import GUEST_IP, GUEST_MAC, csrf
+from ..conftest import GUEST_IP, GUEST_MAC, csrf
 from .test_flow import _block_maya_with_her_phone, login
 
 NEW_PHONE = "(415) 555-0199"

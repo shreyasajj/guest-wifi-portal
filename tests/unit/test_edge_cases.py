@@ -32,8 +32,8 @@ from app.templating import _ago, _device_hint, _until
 from app.views import approvals_view, people_view, sse_stream
 from app.workers import ReconcilePlan, WorkerRunner, apply_presence, collect_sightings, run_reconcile
 
-from .conftest import GUEST_MAC, PROXY_IP, csrf
-from .fakes import BOOK, FakeOPNsense
+from ..conftest import GUEST_MAC, PROXY_IP, csrf
+from ..fakes import BOOK, FakeOPNsense
 from .test_flow import login
 
 MAYA = Contact("u1", "Maya Chen", ["+14155550142"], [])
