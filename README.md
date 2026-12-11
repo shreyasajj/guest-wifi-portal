@@ -45,7 +45,7 @@ All names, numbers and addresses in the screenshots are made-up demo data.
 
 ```
 app/             FastAPI app: guest pages, admin UI, REST + SSE API, background workers
-tests/           unit (100% coverage), component/ and integration/ (Docker image) tests
+tests/           unit/ (100% coverage), component/ and integration/ (Docker image) tests
 deploy/          auto-update timer for the server
 docs/            screenshots
 scripts/         demo server and screenshot generator
@@ -563,7 +563,7 @@ merge to main ─> CI again ──> image :latest, :X.Y.Z, :sha-xxxxxxx on GHCR 
 server ────────> deploy/update.sh every 5 min: pull, restart only if the image changed
 ```
 
-CI uses the shared workflows from [shreyasajj/ci](https://github.com/shreyasajj/ci) at `@latest` ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)). Each run's summary page has a lint table, a test table and a coverage table.
+CI uses the shared workflows from [shreyasajj/ci](https://github.com/shreyasajj/ci) at `@latest` ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)). Each run's summary page has a lint table, a test table and a coverage table. The coverage gates live in the `report` job: the unit level alone and all levels combined must each cover 100% of the lines in `app/`.
 
 **Dependency updates and releases (already set up):**
 
@@ -842,18 +842,20 @@ pip install -r requirements-test.txt
 pytest -q                     # everything; the Docker tests skip themselves without an image
 
 # what CI runs, level by level
-pytest tests --ignore=tests/component --ignore=tests/integration --cov=app --cov-branch --cov-fail-under=100
+pytest tests/unit --cov=app --cov-branch --cov-fail-under=100
 pytest tests/component
 docker build -t guest-wifi-portal:test . && CI_IMAGE=guest-wifi-portal:test pytest tests/integration
 ```
 
-There are three levels, each a job in CI (see [GitHub, CI and automatic deploys](#github-ci-and-automatic-deploys)):
+There are three levels, one folder each, and each a job in CI (see [GitHub, CI and automatic deploys](#github-ci-and-automatic-deploys)). `tests/conftest.py` (fixtures) and `tests/fakes.py` (the stateful OPNsense and CardDAV fakes) are shared by all of them.
 
 | Level | Folder | What it checks |
 |---|---|---|
-| unit | `tests/` | each module against mocked OPNsense and CardDAV. **Must cover 100% of the lines and branches in `app/`**, or CI fails. |
+| unit | `tests/unit/` | each module against mocked OPNsense and CardDAV. **Must cover 100% of the lines and branches in `app/`**, or CI fails. |
 | component | `tests/component/` | whole guest lifecycles (sign-in, approval, presence, block and unblock, hand edits in OPNsense) through the guest pages, admin pages, API and workers together |
 | integration | `tests/integration/` | the Docker image: it starts, answers `/healthz` with the security headers, runs as uid 10001, ships its assets, refuses admin access from outside, and fails cleanly without OPNsense |
+
+Coverage is enforced in two places. The unit job runs with `--cov-fail-under=100`, which counts lines and branches. The shared `report` job (the **report / CI passed** check) gates line coverage of `app/` with `unit=100` and `combined=100` (all levels together), set by `gates:` in [`ci.yml`](.github/workflows/ci.yml).
 
 New code needs unit tests that cover every line and branch. Code that can never run should be removed, not excluded from coverage.
 
