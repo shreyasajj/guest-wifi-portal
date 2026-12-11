@@ -386,7 +386,7 @@ async def status(request: Request) -> Response:
     except Exception as exc:  # noqa: BLE001
         log.warning("passkey status failed: %s", type(exc).__name__)
         return _json(503, error=UNAVAILABLE)
-    return _json(200, state=outcome or state.state)
+    return _json(200, state=outcome or state.state, pending=state.pending is not None)
 
 
 def _ceremony_refusal(exc: Exception, fallback: str) -> JSONResponse:

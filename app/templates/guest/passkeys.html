@@ -3,11 +3,22 @@
 {% block card %}
 <h1>Passkeys</h1>
 {% set labels = {"approved": "Approved", "pending": "Waiting for approval", "revoked": "Removed"} %}
-<div class="form"{% if state == "pending" %} data-pk-poll="/passkeys/status" data-pk-state="pending"{% endif %}>
+<div class="form"{% if pending_id %} data-pk-poll="/passkeys/status" data-pk-state="{{ state }}" data-pk-pending="1"{% endif %}>
   {% if outcome %}<p class="alert warn" role="status">{{ outcome }}</p>{% endif %}
 
-  {% if state == "pending" %}
-  <p class="ttl">Your passkey is waiting for the administrator.</p>
+  {% if state == "approved" %}
+  <p class="ttl">Passkey set up.</p>
+  <p class="muted">You can use it to sign in to household services that ask for one.</p>
+  {% elif state == "locked" %}
+  <p class="ttl">Your passkeys need the administrator.</p>
+  <p class="muted">{{ lost_access }}</p>
+  {% elif state != "pending" %}
+  <p class="ttl">Set up a passkey to securely access additional household services using Face ID, fingerprint, or your device PIN.</p>
+  <p class="muted">The administrator approves every new passkey before it works. This device will be recognized on this network.</p>
+  {% endif %}
+
+  {% if pending_id %}
+  <p class="ttl">{% if state == "pending" %}Your passkey{% else %}Your new passkey{% endif %} is waiting for the administrator.</p>
   {% if confirm_code %}
   <p class="muted">When the administrator asks, read them this code:</p>
   <p class="error-reference">{{ confirm_code }}</p>
@@ -16,15 +27,6 @@
   {% endif %}
   <div class="spinner" role="progressbar" aria-label="Waiting for approval"></div>
   <p class="note">Keep this page open. It updates once the passkey is approved.</p>
-  {% elif state == "approved" %}
-  <p class="ttl">Passkey set up.</p>
-  <p class="muted">You can use it to sign in to household services that ask for one.</p>
-  {% elif state == "locked" %}
-  <p class="ttl">Your passkeys need the administrator.</p>
-  <p class="muted">{{ lost_access }}</p>
-  {% else %}
-  <p class="ttl">Set up a passkey to securely access additional household services using Face ID, fingerprint, or your device PIN.</p>
-  <p class="muted">The administrator approves every new passkey before it works. This device will be recognized on this network.</p>
   {% endif %}
 
   {% if state == "none" %}

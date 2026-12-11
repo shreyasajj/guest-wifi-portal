@@ -97,7 +97,11 @@
       body: JSON.stringify(body),
     }).then(function (r) {
       return r.json().catch(function () { return {}; }).then(function (data) {
-        if (!r.ok) throw new Error(data.error || "Something went wrong. Try again.");
+        if (!r.ok) {
+          var err = new Error(data.error || "Something went wrong. Try again.");
+          err.stepup = !!data.stepup;
+          throw err;
+        }
         return data;
       });
     });
@@ -129,6 +133,8 @@
         window.location.reload();
       }).catch(function (err) {
         say(friendly(err));
+        // The step-up has lapsed: the reloaded page offers the "verify with your passkey" action.
+        if (err && err.stepup) { setTimeout(function () { window.location.reload(); }, 2500); return; }
         btn.disabled = false;
       });
     });
@@ -177,12 +183,13 @@
   if (poll) {
     var pollUrl = poll.getAttribute("data-pk-poll");
     var seen = poll.getAttribute("data-pk-state");
+    var wasPending = poll.getAttribute("data-pk-pending") === "1";
     var delay = 4000;
     var check = function () {
       fetch(pollUrl, { credentials: "same-origin", cache: "no-store" })
         .then(function (r) { return r.json(); })
         .then(function (data) {
-          if (data && data.state && data.state !== seen) { window.location.reload(); return; }
+          if (data && data.state && (data.state !== seen || !!data.pending !== wasPending)) { window.location.reload(); return; }
           delay = 4000;
           setTimeout(check, delay);
         })
