@@ -13,3 +13,4 @@ python-multipart==0.0.34
 itsdangerous==2.2.0
 argon2-cffi==25.1.0
 Authlib==1.9.11
+webauthn==3.0.1
