@@ -239,17 +239,28 @@ class DeviceService:
             self.remove_person_if_orphaned(session, device.person_uid, actor=actor)
         return device
 
+    @staticmethod
+    def _orphaned(session: Session, person_uid: str, *, fresh: bool = False) -> bool:
+        """The person exists, is not blocked and has no active (or blocked) device left."""
+        options = {"populate_existing": True} if fresh else {}
+        person = session.get(Person, person_uid, **options)
+        if person is None or person.blocked:
+            return False
+        devices = session.exec(select(Device).where(Device.person_uid == person_uid).execution_options(**options)).all()
+        return not any(not d.revoked or d.blocked for d in devices)
+
     def remove_person_if_orphaned(self, session: Session, person_uid: str, *, actor: str) -> bool:
         """Delete a person who has no active devices left, along with their revoked device rows.
         The audit log keeps the history. Signing in again recreates them from CardDAV. Their passkey (and
         other person_purgers') rows go in the same write transaction."""
+        if not self._orphaned(session, person_uid):
+            return False  # read-only: no write lock taken
         with immediate(session, join=True):
+            # Again under the write lock: a device may have been registered in between.
+            if not self._orphaned(session, person_uid, fresh=True):
+                return False
             person = session.get(Person, person_uid)
-            if person is None or person.blocked:
-                return False
             devices = session.exec(select(Device).where(Device.person_uid == person_uid)).all()
-            if any(not d.revoked or d.blocked for d in devices):
-                return False
             for purge in self.person_purgers:
                 purge(session, person_uid)
             for d in devices:

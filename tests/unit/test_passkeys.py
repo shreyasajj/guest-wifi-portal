@@ -7,6 +7,7 @@ from sqlalchemy import update
 from sqlmodel import select
 
 from app import passkeys as passkeys_module
+from app.events import publish_deferred
 from app.models import (
     AccessLevel,
     AuditLog,
@@ -998,15 +999,67 @@ def test_on_person_disqualified(svc, session, maya, auth, settings, hook_calls):
     assert audits(session, "passkey_cancelled")[0].detail["reason"] == "person no longer elevated"
 
 
-def test_on_person_disqualified_joins_an_open_transaction(svc, session, maya, auth):
+def test_on_person_disqualified_joined_leaves_the_commit_to_the_caller(svc, session, maya, auth):
     cred = register(svc, session, maya, auth)
     maya.access_level = AccessLevel.standard.value
     session.add(maya)
     session.flush()  # the caller's demotion, not committed yet
-    svc.on_person_disqualified(session, "u1")
-    session.rollback()  # nothing left to roll back: the join committed both
+    assert svc.on_person_disqualified(session, "u1", join=True) == [cred.id]
+    assert events(session, "passkey_cancelled") == []  # published by the caller after its commit
+    session.rollback()  # the caller fails: both roll back, and the queued event is dropped
+    assert session.get(Person, "u1", populate_existing=True).access_level == "elevated"
+    assert fresh(session, cred).status == "pending"
+    publish_deferred(svc.bus, session)
+    assert events(session, "passkey_cancelled") == []
+
+
+def test_on_person_disqualified_joined_then_committed_by_the_caller(svc, session, maya, auth):
+    cred = register(svc, session, maya, auth)
+    maya.access_level = AccessLevel.standard.value
+    session.add(maya)
+    session.flush()
+    svc.on_person_disqualified(session, "u1", join=True)
+    session.commit()
+    publish_deferred(svc.bus, session)
     assert session.get(Person, "u1", populate_existing=True).access_level == "standard"
     assert fresh(session, cred).status == "cancelled"
+    assert [e["id"] for e in events(session, "passkey_cancelled")] == [cred.id]
+
+
+def test_on_person_disqualified_join_without_open_transaction_commits_and_publishes(svc, session, maya, auth):
+    cred = register(svc, session, maya, auth)
+    assert svc.on_person_disqualified(session, "u1", join=True) == [cred.id]
+    assert [e["id"] for e in events(session, "passkey_cancelled")] == [cred.id]
+
+
+def test_on_person_disqualified_refuses_an_open_transaction_unless_joined(svc, session, maya):
+    maya.access_level = AccessLevel.standard.value
+    session.add(maya)
+    session.flush()
+    with pytest.raises(RuntimeError):
+        svc.on_person_disqualified(session, "u1")
+
+
+@pytest.mark.parametrize("change", ["blocked", "standard", "unknown", "removed"])
+def test_approve_refuses_a_person_who_is_not_elevated(svc, session, maya, auth, change):
+    cred = register(svc, session, maya, auth)
+    if change == "blocked":
+        maya.blocked = True
+    elif change == "standard":
+        maya.access_level = AccessLevel.standard.value
+    elif change == "unknown":
+        maya.access_level = "superuser"
+    if change == "removed":
+        session.connection().exec_driver_sql("PRAGMA foreign_keys=OFF")
+        session.delete(maya)
+    else:
+        session.add(maya)
+    session.commit()
+    with pytest.raises(PasskeyError) as exc:
+        svc.approve(session, cred.id, actor="admin")
+    assert reason(exc) == "person_ineligible"
+    assert fresh(session, cred).status == "pending"
+    assert events(session, "passkey_approved") == []
 
 
 def test_person_removal_purges_passkey_rows(svc, services, session, maya, auth, hook_calls):
@@ -1047,3 +1100,40 @@ def test_name_helpers():
     assert ua_hint("Mozilla/5.0 (X11; CrOS x86_64)") == "ChromeOS"
     assert ua_hint("Mozilla/5.0 (iPad; CPU OS 17)") == "iPad"
     assert ua_hint("Mozilla/5.0 (X11; Linux x86_64)") == "Linux"
+
+
+def test_registration_limit_is_counted_under_the_write_lock(svc, session, maya, auth, settings, monkeypatch):
+    """The per-person limit check, the challenge row and the attempt row are one write transaction."""
+    seen = []
+    original = svc._enroll_retry_after
+
+    def spy(s, *args):
+        seen.append(s.connection().connection.driver_connection.in_transaction)
+        return original(s, *args)
+
+    monkeypatch.setattr(svc, "_enroll_retry_after", spy)
+    settings.passkey_enroll_max_per_hour = 1
+    svc.registration_options(session, maya, binding=NONCE, mac=MAC)
+    with pytest.raises(RateLimited):
+        svc.registration_options(session, maya, binding=NONCE, mac=MAC2)
+    assert seen == [True, True]
+    assert len(session.exec(select(WebAuthnChallenge)).all()) == 1
+
+
+def test_remove_person_if_orphaned_takes_no_write_lock_when_nothing_to_do(services, session, maya, monkeypatch):
+    session.add(Device(mac=MAC, person_uid="u1"))
+    session.commit()
+    calls = []
+    monkeypatch.setattr("app.devices.immediate", lambda *a, **k: calls.append(1))
+    assert not services.devices.remove_person_if_orphaned(session, "u1", actor="admin")
+    assert not services.devices.remove_person_if_orphaned(session, "nobody", actor="admin")
+    assert calls == []
+
+
+def test_remove_person_if_orphaned_rechecks_under_the_lock(services, session, maya, monkeypatch):
+    session.add(Device(mac=MAC, person_uid="u1", revoked=True))
+    session.commit()
+    checks = iter([True, False])  # a device came back between the read and the lock
+    monkeypatch.setattr(services.devices, "_orphaned", lambda *a, **k: next(checks))
+    assert not services.devices.remove_person_if_orphaned(session, "u1", actor="admin")
+    assert session.get(Person, "u1") is not None

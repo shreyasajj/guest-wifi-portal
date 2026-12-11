@@ -116,3 +116,22 @@ def test_build_services_logs_passkey_configuration(caplog):
     infos = [r.getMessage() for r in caplog.records if r.levelno == logging.INFO]
     assert any("not https://" in m for m in errors)
     assert any("passkeys disabled: no usable WebAuthn origin" in m for m in infos)
+
+
+def test_default_ports_are_dropped_from_origins():
+    st = make(webauthn_rp_id="home.example", webauthn_origins="https://wifi.home.example:443, https://home.example:8443")
+    assert st.webauthn_origin_list == ["https://wifi.home.example", "https://home.example:8443"]
+    dev = make(
+        session_cookie_secure=False, webauthn_rp_id="localhost", webauthn_origins="http://localhost:80,http://localhost:8000"
+    )
+    assert dev.webauthn_origin_list == ["http://localhost", "http://localhost:8000"]
+
+
+def test_proxy_overlap_is_logged_as_an_error(caplog):
+    caplog.set_level(logging.INFO, logger="app.services")
+    build_services(make(trusted_proxies="10.0.20.1/32", secret_key="short"))
+    errors = [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR]
+    infos = [r.getMessage() for r in caplog.records if r.levelno == logging.INFO]
+    assert any("overlaps the guest networks" in m for m in errors)
+    assert not any("overlaps" in m for m in infos)
+    assert any("SECRET_KEY" in m for m in infos)

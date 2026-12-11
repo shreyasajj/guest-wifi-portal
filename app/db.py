@@ -80,19 +80,24 @@ def immediate(session: Session, *, join: bool = False) -> Iterator[Session]:
     first INSERT/UPDATE/DELETE and nothing for SELECT. Issuing BEGIN IMMEDIATE on the driver connection
     first makes the module see an open transaction and add nothing; SQLAlchemy's commit/rollback then end
     it. Other code paths keep the default behaviour. Only the sqlite3 driver is supported."""
-    driver = session.connection().connection.driver_connection
-    if driver.in_transaction:
+    if in_write_transaction(session):
         if not join:
             raise RuntimeError("immediate() needs a session without an open write transaction; commit first")
         yield session
         return
-    driver.execute("BEGIN IMMEDIATE")
+    session.connection().connection.driver_connection.execute("BEGIN IMMEDIATE")
     try:
         yield session
         session.commit()
     except BaseException:
         session.rollback()
         raise
+
+
+def in_write_transaction(session: Session) -> bool:
+    """True while the session's connection has an open SQLite transaction (something was written and not
+    yet committed or rolled back)."""
+    return session.connection().connection.driver_connection.in_transaction
 
 
 def get_session() -> Iterator[Session]:

@@ -58,9 +58,10 @@ from webauthn.helpers.structs import (
 )
 
 from .config import Settings
-from .db import immediate
-from .events import EventBus, audit
+from .db import immediate, in_write_transaction
+from .events import EventBus, audit, defer, publish_deferred
 from .models import (
+    AccessLevel,
     ChallengePurpose,
     Device,
     LoginAttempt,
@@ -70,6 +71,7 @@ from .models import (
     PasskeyStatus,
     Person,
     WebAuthnChallenge,
+    access_level_of,
     iso,
     utcnow,
 )
@@ -486,20 +488,28 @@ class PasskeyService:
         now = now or utcnow()
         bound = self._binding(binding)
         uid = person.contact_uid
-        retry = self._enroll_retry_after(session, uid, mac, now)
-        if retry:
-            raise RateLimited(retry)
-        ident = self.identity(session, uid)
-        kind = self._kind(session, ident, kind_context, now)
-        exclude = [
-            PublicKeyCredentialDescriptor(id=_b64d(c.credential_id))
-            for c in self._approved(session, ident) + self._pending(session, ident, now)
-        ]
-        row, raw = self._new_challenge(
-            session, purpose=ChallengePurpose.register.value, ident=ident, binding=bound, transaction_id=None, now=now
-        )
+        # One write transaction: the limits are counted and the challenge and attempt rows written while
+        # no other writer can add theirs, so a burst of parallel calls can't exceed the limits.
+        with immediate(session):
+            retry = self._enroll_retry_after(session, uid, mac, now)
+            if retry:
+                raise RateLimited(retry)
+            ident = self._ensure_identity(session, uid)
+            kind = self._kind(session, ident, kind_context, now)
+            exclude = [
+                PublicKeyCredentialDescriptor(id=_b64d(c.credential_id))
+                for c in self._approved(session, ident) + self._pending(session, ident, now)
+            ]
+            row, raw = self._new_challenge(
+                session, purpose=ChallengePurpose.register.value, ident=ident, binding=bound, transaction_id=None, now=now
+            )
+            options = self._registration_options(person, ident, raw, exclude)
+            session.add(LoginAttempt(mac=mac, success=False, reason=ENROLL_REASON, at=now))
+        return Ceremony(row.id, options_to_json_dict(options), kind)
+
+    def _registration_options(self, person: Person, ident: PasskeyIdentity, raw: bytes, exclude: list):
         name = person.display_name or "Guest"
-        options = generate_registration_options(
+        return generate_registration_options(
             rp_id=self.st.webauthn_rp_id_value,
             rp_name=self.st.webauthn_rp_name_value,
             user_name=name,
@@ -515,9 +525,6 @@ class PasskeyService:
             exclude_credentials=exclude,
             supported_pub_key_algs=SUPPORTED_ALGS,
         )
-        session.add(LoginAttempt(mac=mac, success=False, reason=ENROLL_REASON, at=now))
-        session.commit()
-        return Ceremony(row.id, options_to_json_dict(options), kind)
 
     def finish_registration(
         self,
@@ -811,6 +818,10 @@ class PasskeyService:
         with immediate(session):
             cred = self._get_credential(session, credential_pk)
             uid = cred.person_uid
+            # Read under the write lock: a block or demotion can't land between this check and the UPDATE.
+            person = self._fresh(session, Person, uid)
+            if person is None or person.blocked or access_level_of(person.access_level) != AccessLevel.elevated:
+                raise PasskeyError("person_ineligible", credential_pk)
             current_generation = select(PasskeyIdentity.generation).where(PasskeyIdentity.person_uid == uid).scalar_subquery()
             if not self._transition(
                 session,
@@ -916,6 +927,7 @@ class PasskeyService:
                 commit=False,
             )
         self._publish(session, "passkey_revoked", [credential_pk])
+        publish_deferred(self.bus, session)
         return self._fresh(session, PasskeyCredential, credential_pk)
 
     def rename(self, session: Session, credential_pk: str, *, name: str, actor: str) -> PasskeyCredential:
@@ -984,6 +996,7 @@ class PasskeyService:
                 commit=False,
             )
         self._publish(session, "passkey_revoked", revoked)
+        publish_deferred(self.bus, session)
         self.bus.publish(
             session,
             "passkeys_reset",
@@ -1004,12 +1017,17 @@ class PasskeyService:
             .values(consumed_at=now)
         )
 
-    def on_person_disqualified(self, session: Session, person_uid: str, *, now: datetime | None = None) -> list[str]:
+    def on_person_disqualified(
+        self, session: Session, person_uid: str, *, join: bool = False, now: datetime | None = None
+    ) -> list[str]:
         """The person was demoted to standard or blocked: pending credentials cancelled, open challenges
-        consumed, sessions revoked. Approved credentials stay (unusable while not elevated). Joins the
-        caller's open transaction if there is one, and commits. Returns the cancelled credential handles."""
+        consumed, sessions revoked. Approved credentials stay (unusable while not elevated). Returns the
+        cancelled credential handles.
+
+        join=True runs inside the caller's open write transaction and leaves committing to the caller,
+        who then calls events.publish_deferred; otherwise it commits and publishes itself."""
         now = now or utcnow()
-        with immediate(session, join=True):
+        with immediate(session, join=join):
             cancelled = self._bulk(
                 session,
                 col(PasskeyCredential.person_uid) == person_uid,
@@ -1029,8 +1047,9 @@ class PasskeyService:
                     detail={"person_uid": person_uid, "reason": "person no longer elevated"},
                     commit=False,
                 )
-            session.commit()
-        self._publish(session, "passkey_cancelled", cancelled)
+                defer(session, "passkey_cancelled", self._payload(session, self._fresh(session, PasskeyCredential, pk)))
+        if not in_write_transaction(session):
+            publish_deferred(self.bus, session)
         return cancelled
 
     def purge_person(self, session: Session, person_uid: str) -> None:

@@ -41,6 +41,8 @@ def _origin(value: str, rp_id: str, *, allow_http_localhost: bool) -> tuple[str,
         return "", "not https://"
     if not rp_id or (host != rp_id and not host.endswith("." + rp_id)):
         return "", f"host is not the RP id {rp_id!r} or under it"
+    if port == {"https": 443, "http": 80}[scheme]:
+        port = None  # browsers never send the default port in an origin
     return f"{scheme}://{host}" + (f":{port}" if port is not None else ""), None
 
 
@@ -254,10 +256,17 @@ class Settings(BaseSettings):
             problems.append("FORWARD_AUTH_UNTRUSTED_NETWORKS is empty; passkeys need the guest networks")
         if self.secret_key == DEFAULT_SECRET_KEY or len(self.secret_key) < 32:
             problems.append("SECRET_KEY is the default or shorter than 32 characters")
-        for proxy in self.trusted_proxy_networks:
-            if any(proxy.version == net.version and proxy.overlaps(net) for net in guest_networks):
-                problems.append(f"TRUSTED_PROXIES entry {proxy} overlaps the guest networks")
-        return problems
+        return problems + self.passkey_proxy_overlaps()
+
+    def passkey_proxy_overlaps(self) -> list[str]:
+        """TRUSTED_PROXIES entries inside the guest networks (a guest could forge X-Forwarded-For). These
+        disable passkeys and are logged at ERROR at startup."""
+        guest_networks = self.forward_auth_untrusted
+        return [
+            f"TRUSTED_PROXIES entry {proxy} overlaps the guest networks"
+            for proxy in self.trusted_proxy_networks
+            if any(proxy.version == net.version and proxy.overlaps(net) for net in guest_networks)
+        ]
 
     @property
     def passkeys_enabled(self) -> bool:

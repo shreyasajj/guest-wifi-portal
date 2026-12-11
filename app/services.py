@@ -74,8 +74,9 @@ def build_services(st: Settings, *, opn_transport=None, carddav_transport=None) 
     bus = EventBus()
     for problem in st.webauthn_origin_problems():
         log.error("passkeys: %s", problem)
+    overlaps = st.passkey_proxy_overlaps()
     for reason in st.passkey_disabled_reasons():
-        log.info("passkeys disabled: %s", reason)
+        log.log(logging.ERROR if reason in overlaps else logging.INFO, "passkeys disabled: %s", reason)
     passkeys = PasskeyService(bus, st)
     devices = DeviceService(bus, access)
     # Delete a removed person's passkey rows before the person row (foreign keys are enforced).
