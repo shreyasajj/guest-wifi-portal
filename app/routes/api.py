@@ -12,10 +12,21 @@ from ..db import get_session
 from ..devices import device_payload
 from ..diagnostics import record_failure
 from ..macs import normalize_mac
-from ..models import AccessLevel, ApprovalKind, ApprovalRequest, AuditLog, DecidedBy, Device, Person, access_level_of, iso
+from ..models import (
+    AccessLevel,
+    ApprovalKind,
+    ApprovalRequest,
+    AuditLog,
+    DecidedBy,
+    Device,
+    PasskeyStatus,
+    Person,
+    access_level_of,
+    iso,
+)
 from ..opnsense import OPNsenseError
 from ..security import require_access_admin_token, require_api_token, token_is_access_admin
-from ..views import approvals_view, devices_view, people_view, sse_stream, status_view, unidentified_view
+from ..views import approvals_view, devices_view, passkeys_view, people_view, sse_stream, status_view, unidentified_view
 
 router = APIRouter(prefix="/api", dependencies=[Depends(require_api_token)])
 
@@ -102,6 +113,13 @@ def approvals(status: str | None = "pending", session: Session = Depends(get_ses
     return approvals_view(session, status or None)
 
 
+@router.get("/passkeys")
+def passkeys(request: Request, status: PasskeyStatus = PasskeyStatus.pending, session: Session = Depends(get_session)):
+    """Passkey requests, read-only. There is deliberately no endpoint that approves, denies, revokes or
+    resets a passkey: that happens only in the admin UI. No confirm code, credential id or key is returned."""
+    return passkeys_view(session, _svc(request).passkeys, status.value)
+
+
 @router.get("/snapshot")
 def snapshot(request: Request, session: Session = Depends(get_session)):
     """Everything Home Assistant needs in one call (used by the polling fallback)."""
@@ -111,6 +129,7 @@ def snapshot(request: Request, session: Session = Depends(get_session)):
         "devices": devices_view(session, include_revoked=False),
         "unidentified": unidentified_view(session),
         "approvals": approvals_view(session, "pending"),
+        "passkeys": {"pending": passkeys_view(session, _svc(request).passkeys, "pending")},
         "auto_approve": _svc(request).approvals.auto_approve_state(session),
     }
 
