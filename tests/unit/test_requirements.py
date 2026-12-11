@@ -27,8 +27,14 @@ def exact_pins(text: str) -> dict[str, str]:
     return pins
 
 
+# The image and CI run Python 3.12; markers are evaluated for it as well as for the interpreter running
+# the tests, so a dependency that only 3.12 needs is not missed on a newer local Python.
+TARGETS = ({"extra": ""}, {"extra": "", "python_version": "3.12", "python_full_version": "3.12.0"})
+
+
 def installed_closure(name: str) -> dict[str, str]:
-    """`name` and every installed distribution it requires (transitively, markers evaluated here)."""
+    """`name` and every installed distribution it requires (transitively), for each marker environment
+    in TARGETS."""
     found: dict[str, str] = {}
     todo = [name]
     while todo:
@@ -39,7 +45,7 @@ def installed_closure(name: str) -> dict[str, str]:
         found[current] = dist.version
         for raw in dist.requires or []:
             req = Requirement(raw)
-            if req.marker is None or req.marker.evaluate({"extra": ""}):
+            if req.marker is None or any(req.marker.evaluate(target) for target in TARGETS):
                 todo.append(req.name)
     return found
 
@@ -52,7 +58,7 @@ def test_exact_pins_ignores_ranges_and_comments():
 def test_webauthn_and_everything_it_needs_is_pinned_in_requirements_txt():
     pins = exact_pins(REQUIREMENTS.read_text())
     needed = installed_closure("webauthn")
-    assert {"webauthn", "cbor2", "cryptography", "pyopenssl", "pyasn1", "pyasn1-modules"} <= set(needed)
+    assert {"webauthn", "cbor2", "cryptography", "pyopenssl", "pyasn1", "pyasn1-modules", "typing-extensions"} <= set(needed)
     assert sorted(set(needed) - set(pins)) == [], "pin these in requirements.txt with =="
     # And the pins are what the tests run against (installed from the hash-locked requirements-test.txt).
     assert {name: (pins[name], version) for name, version in needed.items() if pins[name] != version} == {}
