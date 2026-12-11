@@ -66,6 +66,7 @@ class Settings(BaseSettings):
     oidc_label: str = "Authelia"
 
     # --- API (Home Assistant) ---
+    # Comma lists. An entry is the token itself or, better, its hash: sha256:<hex> (python -m app.hashtoken).
     api_tokens: str = ""
     # Tokens that may also change a person's access level through the API. Tokens in API_TOKENS can't.
     api_access_admin_tokens: str = ""
@@ -78,6 +79,8 @@ class Settings(BaseSettings):
     # How long the ARP/NDP table (IP -> MAC) is reused between checks. Access levels and blocks are read
     # from the database on every check; this only bounds how often OPNsense is asked for neighbors.
     forward_auth_neighbor_cache_seconds: int = 5
+    # Log every refused check at WARNING (client IP, MAC, level asked for, reason, site). false = quiet.
+    forward_auth_log_denials: bool = True
 
     # --- approvals ---
     approval_ttl_seconds: int = 600

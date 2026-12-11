@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import hmac
 import ipaddress
 import secrets
@@ -82,8 +83,28 @@ def _bearer(request: Request) -> str:
     return auth[7:].strip() if auth.lower().startswith("bearer ") else ""
 
 
+HASH_PREFIX = "sha256:"
+
+
+def hash_token(token: str) -> str:
+    """The `sha256:<hex>` form of a token, for API_TOKENS and API_ACCESS_ADMIN_TOKENS (python -m app.hashtoken)."""
+    return HASH_PREFIX + hashlib.sha256(token.encode()).hexdigest()
+
+
 def _token_in(token: str, tokens: list[str]) -> bool:
-    return bool(token) and any(hmac.compare_digest(token, t) for t in tokens)
+    """Entries are either `sha256:<hex>` (only the hash is in .env) or the plain token. Tokens are long
+    and random, so a plain SHA-256 is enough and costs nothing per request. Every entry is compared."""
+    if not token:
+        return False
+    hashed = hash_token(token).encode()
+    plain = token.encode()
+    found = False
+    for entry in tokens:
+        if entry.lower().startswith(HASH_PREFIX):
+            found |= hmac.compare_digest(hashed, entry.lower().encode())
+        else:
+            found |= hmac.compare_digest(plain, entry.encode())
+    return found
 
 
 def require_api_token(request: Request) -> str:
@@ -96,9 +117,13 @@ def require_api_token(request: Request) -> str:
     raise HTTPException(status_code=401, detail="invalid token", headers={"WWW-Authenticate": "Bearer"})
 
 
+def token_is_access_admin(request: Request) -> bool:
+    return _token_in(_bearer(request), request.app.state.services.settings.access_admin_token_list)
+
+
 def require_access_admin_token(request: Request) -> str:
     """Changing access levels needs a token from API_ACCESS_ADMIN_TOKENS; API_TOKENS are not enough."""
     require_api_token(request)
-    if _token_in(_bearer(request), request.app.state.services.settings.access_admin_token_list):
+    if token_is_access_admin(request):
         return "api_access_admin"
     raise HTTPException(status_code=403, detail="this token may not change access levels")
