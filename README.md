@@ -47,7 +47,7 @@ All names, numbers and addresses in the screenshots are made-up demo data.
 app/             FastAPI app: guest pages, admin UI, REST + SSE API, background workers
 tests/           unit/ (100% coverage), component/ and integration/ (Docker image) tests
 deploy/          auto-update timer for the server
-docs/            screenshots
+docs/            screenshots, verified-access guides, security notes, design and threat model
 scripts/         demo server and screenshot generator
 .github/         CI from the shared shreyasajj/ci workflows: lint, tests, coverage, image on GHCR per release
 docker-compose.yml
@@ -67,15 +67,16 @@ The Home Assistant integration lives in its own repo, [ha-guest-wifi-portal](htt
 5. [Nextcloud app password](#nextcloud-app-password)
 6. [Reverse proxy and client identification](#reverse-proxy-and-client-identification)
 7. [Traefik ForwardAuth: standard and elevated access](#traefik-forwardauth-standard-and-elevated-access)
-8. [Run the portal](#run-the-portal)
+8. [Passkeys and verified elevated access](#passkeys-and-verified-elevated-access)
+9. [Run the portal](#run-the-portal)
    - [GitHub, CI and automatic deploys](#github-ci-and-automatic-deploys)
-9. [Admin sign-in with Authelia](#admin-sign-in-with-authelia)
-10. [Home Assistant](#home-assistant)
-11. [MAC randomization: what to tell guests](#mac-randomization-what-to-tell-guests)
-12. [OPNsense API endpoints used](#opnsense-api-endpoints-used)
-13. [Portal API](#portal-api)
-14. [Security notes](#security-notes)
-15. [Development and tests](#development-and-tests)
+10. [Admin sign-in with Authelia](#admin-sign-in-with-authelia)
+11. [Home Assistant](#home-assistant)
+12. [MAC randomization: what to tell guests](#mac-randomization-what-to-tell-guests)
+13. [OPNsense API endpoints used](#opnsense-api-endpoints-used)
+14. [Portal API](#portal-api)
+15. [Security notes](#security-notes)
+16. [Development and tests](#development-and-tests)
 
 ---
 
@@ -510,6 +511,87 @@ FORWARD_AUTH_UNTRUSTED_NETWORKS=10.0.20.0/24,2001:db8:20::/64
 - **Everything not listed passes**, including **requests from the internet** when a protected host is reachable from outside. Then the middleware does nothing for those visitors, so the application's own login is what protects them.
 - **Empty (the default) checks every client**: LAN and internet clients need a registered guest device too. A missing setting therefore never opens everything.
 - Fail-safe rules still apply to everyone: a check must come from `TRUSTED_PROXIES` with `X-Forwarded-For`, a check about a proxy address itself is refused, and a client address that can't be read counts as untrusted.
+
+---
+
+## Passkeys and verified elevated access
+
+Elevated access says "this device belongs to someone you picked". It rests on a MAC address, and anyone on the guest Wi-Fi can copy a MAC address. For a website that matters more than that, such as a Home Assistant dashboard with door locks, the portal can ask for more: a **passkey** that you approved, used from a device that is registered to the same person. A website that needs this has the access level **verified elevated**. Standard and elevated access work exactly as before; nothing here changes them.
+
+What a guest sees: after signing in to the Wi-Fi, an elevated guest is offered a passkey (they can say "Maybe later"). The passkey request waits for you. When you approve it in the admin page, the guest can open a verified website: the first request is redirected to the portal, the guest confirms with Face ID, a fingerprint or a PIN, and lands back on the site. That sign-in lasts for the **session lifetime** you set for the website.
+
+What it does **not** do (read this before you protect door locks with it):
+
+- **Authentication is per website session, not per action.** After the sign-in a guest can use every control the website offers until the session ends. There is no fresh passkey prompt per door unlock, and no different permissions per person inside one Home Assistant Guest dashboard. Choose the dashboard's entities, and short session lifetimes, with that in mind.
+- **Guest network only.** A verified website answers `403` to every client outside `FORWARD_AUTH_UNTRUSTED_NETWORKS`, including your own computers on the trusted LAN. There is no remote access. (Standard and elevated websites keep letting clients outside the guest networks through without checks, as before.)
+- **A passkey works only from a registered device of the same person.** Synced passkeys (iCloud Keychain, Google Password Manager, a password manager) and a phone used as the authenticator for a computer (hybrid, QR code) work as far as the browser supports them, but the computer making the request must still be a registered device of that person.
+- **Revoking stops new requests.** A connection that is already open (a WebSocket or a stream) is not cut by the portal.
+
+### Turn it on
+
+1. Make sure these are set; passkeys switch themselves off, and the portal logs why at startup, if any is missing:
+
+   | Condition | Setting |
+   |---|---|
+   | a relying party id and at least one `https://` origin | `PUBLIC_GUEST_URL=https://wifi.home.example` (or `WEBAUTHN_RP_ID` and `WEBAUTHN_ORIGINS`) |
+   | the guest networks are listed | `FORWARD_AUTH_UNTRUSTED_NETWORKS` (IPv4 **and** IPv6, see [above](#which-clients-are-checked-forward_auth_untrusted_networks)) |
+   | a strong secret | `SECRET_KEY` of at least 32 characters, not `change-me` |
+   | no proxy inside the guest networks | no `TRUSTED_PROXIES` entry that overlaps the guest networks (logged at ERROR) |
+
+   While passkeys are off, passkey pages say "not available", no guest is offered a passkey, and every verified website answers `503`. Nothing is let through.
+2. Restart the portal. The new tables are created at startup; nothing existing changes.
+3. In the admin page open **Protected applications**, add the website (a host name such as `guest.home.example`, policy **verified elevated**, who may use it, session lifetimes) and copy its **Traefik configuration** into Traefik. Follow [docs/verified-access/traefik.md](docs/verified-access/traefik.md).
+4. Close every other way to the backend: [docs/verified-access/opnsense.md](docs/verified-access/opnsense.md).
+5. Run [docs/verified-access/manual-test-checklist.md](docs/verified-access/manual-test-checklist.md) from a guest device before you trust it. Code can't see your firewall or your Traefik; only a test from the guest network can.
+
+### Approving a passkey
+
+Every passkey is approved by you, in the portal's admin page, and nowhere else. A pending request shows on the dashboard (**Passkey requests**) and at `/admin/passkeys/<id>`. Home Assistant only sends a notification that opens that page; there is no approve or deny action in the notification, in a service or in the API.
+
+The six-digit **confirm code** the guest sees only ties the request to the screen it came from. It proves nothing about who is holding that screen. Before you approve, confirm with the person over a channel **you** start: in person, or a call to the number stored in their contact. A request from a device that registered less than `PASSKEY_NEW_DEVICE_WARNING_SECONDS` earlier is flagged.
+
+A guest who loses every passkey cannot enroll again by themselves. Use **Reset passkeys** on their People entry; they keep their Wi-Fi and ordinary elevated access meanwhile. More in [docs/verified-access/operations.md](docs/verified-access/operations.md).
+
+### Guides
+
+| Guide | Contents |
+|---|---|
+| [protocol](docs/verified-access/protocol.md) | what happens on each request and sign-in, cookies, trust boundaries, what each part is allowed to trust |
+| [traefik](docs/verified-access/traefik.md) | middleware and router examples, priority, order, long-lived connections |
+| [authelia](docs/verified-access/authelia.md) | chaining with Authelia without a loop, and why an Authelia bypass is not a passkey check |
+| [opnsense](docs/verified-access/opnsense.md) | firewall rules for IPv4 and IPv6 and how to test them |
+| [ha-guest](docs/verified-access/ha-guest.md) | the unmodified HA Guest dashboard behind the verified middleware |
+| [operations](docs/verified-access/operations.md) | install, upgrade, backup, rollback, lost passkeys, troubleshooting |
+| [manual test checklist](docs/verified-access/manual-test-checklist.md) | the checks that need real browsers, Traefik, OPNsense and Home Assistant |
+| [threat model](docs/security/passkey-threat-model.md) | what was considered and what remains |
+
+### Settings
+
+All are optional; the defaults are in [.env.example](.env.example).
+
+| Setting | Default | What it does |
+|---|---|---|
+| `WEBAUTHN_RP_ID` | host of `PUBLIC_GUEST_URL` | relying party id. A passkey is bound to it for good: changing it makes every existing passkey useless |
+| `WEBAUTHN_RP_NAME` | `SITE_NAME` | name the authenticator shows |
+| `WEBAUTHN_ORIGINS` | origin of `PUBLIC_GUEST_URL` | comma list of exact `https://host[:port]` origins; each host must be the RP id or below it. Anything else is ignored with an error in the log |
+| `PASSKEY_CHALLENGE_SECONDS` | `120` | how long a passkey prompt stays valid |
+| `PASSKEY_PENDING_TTL_SECONDS` | `259200` | how long a request waits for you (3 days), then it expires |
+| `PASSKEY_MAX_PER_PERSON` | `5` | approved plus pending passkeys per person |
+| `PASSKEY_MAX_PENDING` | `1` | pending requests per person |
+| `PASSKEY_ENROLL_MAX_PER_HOUR` | `5` | registration attempts per hour, per person and per device |
+| `PASSKEY_AUTH_MAX_FAILURES`, `PASSKEY_AUTH_WINDOW_SECONDS` | `10`, `600` | failed passkey ceremonies per device within the window before a cool-off |
+| `PASSKEY_STEPUP_SECONDS` | `300` | how long a passkey check on the guest's manage page lasts (needed to add another passkey) |
+| `PASSKEY_NEW_DEVICE_WARNING_SECONDS` | `86400` | warn when the requesting device registered less than this long before the request |
+| `PASSKEY_EXPIRY_CHECK_SECONDS` | `60` | how often pending requests and old sign-in records are cleaned up |
+| `AUTH_TRANSACTION_SECONDS` | `600` | how long one website sign-in attempt may take |
+| `AUTH_CODE_SECONDS` | `60` | lifetime of the one-time code that carries the guest back to the website |
+| `APP_SESSION_ABSOLUTE_SECONDS` | `28800` | default for new websites: a session ends this long after sign-in (8 hours) |
+| `APP_SESSION_IDLE_SECONDS` | `1800` | default for new websites: a session ends after this long without a request (30 minutes) |
+| `ADMIN_SENSITIVE_REAUTH_SECONDS` | `900` | **Reset passkeys** needs an admin sign-in at most this old; `0` = off |
+
+Each website can override both session lifetimes and add a re-authentication interval (`reauth_seconds`, `0` = off) in **Protected applications**. The bounds are enforced there: idle at least 120 s, absolute from the idle time up to 30 days, re-authentication `0` or 60 s up to the absolute lifetime. A lock deserves a lifetime of minutes to an hour, not eight hours.
+
+The portal keeps `?tx=`, `?code=` and similar sign-in values out of its own web server access log for `/_guest_auth/`, `/auth/passkey` and `/passkeys`. Your proxies' access logs are yours to check; see [operations](docs/verified-access/operations.md#logs).
 
 ---
 
