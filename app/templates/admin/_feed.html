@@ -8,7 +8,9 @@
 {% for e in events %}{% set d = e.data %}
   <li><time>{{ e.at[11:16] }}</time>
     <span>
-    {% if e.type == 'approval_resolved' %}{{ d.contact_name }}: approval {{ d.status.replace('_', ' ') }}{% if d.decided_by %} via {{ d.decided_by.replace('_', ' ') }}{% endif %}
+    {% if e.type == 'approval_resolved' %}{{ d.contact_name }}{% if d.kind == 'new_contact' %} (not in contacts){% endif %}: approval {{ d.status.replace('_', ' ') }}{% if d.decided_by %} via {{ d.decided_by.replace('_', ' ') }}{% endif %}
+    {% elif e.type == 'approval_requested' and d.kind == 'new_contact' %}<b>{{ d.contact_name }}</b> is waiting for approval (not in contacts)
+    {% elif e.type == 'auto_approve_changed' %}{% if d.active %}Auto-approve turned on until {{ d.until|utc }}{% else %}Auto-approve turned off{% endif %}
     {% elif e.type == 'person_access_changed' %}<b>{{ d.name }}</b> access {{ d.previous_access_level }} → {{ d.access_level }}
     {% elif e.type == 'unidentified_device' %}{{ labels[e.type] }} <span class="mono">{{ d.mac }}</span>
     {% elif e.type == 'device_revoked' and d.deleted %}<b>{{ d.person_name or d.label or d.mac }}</b> device deleted{% if d.label and d.person_name %} · {{ d.label }}{% endif %}

@@ -451,6 +451,7 @@ def test_guest_input_validation(guest, dav):
 
 
 def test_unknown_phone_is_not_refetched_too_often(guest, dav, services):
+    services.settings.unknown_number_requests = False  # the rejection, not the name step, is under test
     services.carddav.min_refresh_seconds = 3600
     services.carddav.cache_seconds = 0
     login(guest)  # first load

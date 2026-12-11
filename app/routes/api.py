@@ -7,12 +7,12 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from sqlmodel import Session, col, select
 
-from ..approvals import AlreadyResolved, NotFound, request_payload
+from ..approvals import AlreadyResolved, ContactCreateFailed, NotFound, request_payload
 from ..db import get_session
 from ..devices import device_payload
 from ..diagnostics import record_failure
 from ..macs import normalize_mac
-from ..models import AccessLevel, ApprovalRequest, AuditLog, DecidedBy, Device, Person, access_level_of, iso
+from ..models import AccessLevel, ApprovalKind, ApprovalRequest, AuditLog, DecidedBy, Device, Person, access_level_of, iso
 from ..opnsense import OPNsenseError
 from ..security import require_access_admin_token, require_api_token, token_is_access_admin
 from ..views import approvals_view, devices_view, people_view, sse_stream, status_view, unidentified_view
@@ -31,6 +31,11 @@ class AccessBody(BaseModel):
 class ApproveBody(BaseModel):
     save_birthday: bool = True
     contact_uid: str | None = None
+
+
+class AutoApproveBody(BaseModel):
+    seconds: int
+    kinds: list[ApprovalKind] | None = None  # default: both kinds
 
 
 def _decided_by(actor: str) -> DecidedBy:
@@ -98,7 +103,7 @@ def approvals(status: str | None = "pending", session: Session = Depends(get_ses
 
 
 @router.get("/snapshot")
-def snapshot(session: Session = Depends(get_session)):
+def snapshot(request: Request, session: Session = Depends(get_session)):
     """Everything Home Assistant needs in one call (used by the polling fallback)."""
     return {
         "status": status_view(session),
@@ -106,7 +111,30 @@ def snapshot(session: Session = Depends(get_session)):
         "devices": devices_view(session, include_revoked=False),
         "unidentified": unidentified_view(session),
         "approvals": approvals_view(session, "pending"),
+        "auto_approve": _svc(request).approvals.auto_approve_state(session),
     }
+
+
+@router.get("/auto-approve")
+def get_auto_approve(request: Request, session: Session = Depends(get_session)):
+    return _svc(request).approvals.auto_approve_state(session)
+
+
+@router.put("/auto-approve")
+async def put_auto_approve(
+    body: AutoApproveBody, request: Request, actor: str = Depends(require_api_token), session: Session = Depends(get_session)
+):
+    kinds = [k.value for k in body.kinds] if body.kinds is not None else None
+    try:
+        state, _ = await _svc(request).approvals.set_auto_approve(session, seconds=body.seconds, kinds=kinds, actor=actor)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    return state
+
+
+@router.delete("/auto-approve")
+def delete_auto_approve(request: Request, actor: str = Depends(require_api_token), session: Session = Depends(get_session)):
+    return _svc(request).approvals.clear_auto_approve(session, actor=actor)
 
 
 async def _resolve(request, session, req_id, decision, actor, contact_uid=None):
@@ -123,6 +151,12 @@ async def _resolve(request, session, req_id, decision, actor, contact_uid=None):
         raise HTTPException(409, f"already {session.get(ApprovalRequest, req_id).status}")
     except ValueError:
         raise HTTPException(422, "invalid decision or contact_uid for this request")
+    except ContactCreateFailed as exc:
+        raise HTTPException(
+            502,
+            f"Couldn't add the guest to your contacts. Error reference: {exc.reference}. The request is still pending.",
+            headers={"X-Error-Reference": exc.reference},
+        ) from exc
     return {**request_payload(res.request), "birthday_saved": res.birthday_saved, "error": res.error, "note": res.note}
 
 

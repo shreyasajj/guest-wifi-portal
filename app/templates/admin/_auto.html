@@ -1,0 +1,25 @@
+{% set current = namespace(key='all', label=scopes['all'][1]) %}
+{% for key, scope in scopes.items() %}{% if scope[0] == auto.kinds %}{% set current.key = key %}{% set current.label = scope[1] %}{% endif %}{% endfor %}
+<div class="auto-approve{% if auto.active %} on{% endif %}">
+  {% if auto.active %}
+  <span hidden hx-get="/admin/partials/auto" hx-trigger="every 60s" hx-target="#auto"></span>
+  <p class="auto-state" role="status"><span class="pill ok">On</span> Auto-approve is on until <b>{{ auto.until|utc }}</b> ({{ auto.until|left }}) for {{ current.label }}.</p>
+  {% endif %}
+  <form class="inline-form auto-form" hx-post="/admin/auto-approve" hx-target="#flash">
+    <label class="auto-label" for="auto-scope">{{ 'Change auto-approve' if auto.active else 'Auto-approve' }}</label>
+    <select id="auto-scope" name="scope">
+      {% for key, scope in scopes.items() %}<option value="{{ key }}" {% if key == current.key %}selected{% endif %}>{{ scope[1]|capitalize }}</option>{% endfor %}
+    </select>
+    <span class="chips auto-presets">
+      <button type="button" class="chip soft" hx-post="/admin/auto-approve" hx-include="closest form" hx-vals='{"amount": "1", "unit": "hours"}' hx-target="#flash">1 hour</button>
+      <button type="button" class="chip soft" hx-post="/admin/auto-approve" hx-include="closest form" hx-vals='{"amount": "1", "unit": "days"}' hx-target="#flash">1 day</button>
+      <button type="button" class="chip soft" hx-post="/admin/auto-approve" hx-include="closest form" hx-vals='{"amount": "1", "unit": "weeks"}' hx-target="#flash">1 week</button>
+    </span>
+    <span class="auto-custom">
+      <input class="admin-input" type="number" name="amount" min="1" step="1" value="2" inputmode="numeric" aria-label="Custom length">
+      <select name="unit" aria-label="Unit"><option value="hours">hours</option><option value="days">days</option><option value="weeks">weeks</option></select>
+      <button class="chip primary" type="submit">{{ 'Change' if auto.active else 'Turn on' }}</button>
+    </span>
+  </form>
+  {% if auto.active %}<button class="chip danger" hx-post="/admin/auto-approve/off" hx-target="#flash">Turn off</button>{% endif %}
+</div>

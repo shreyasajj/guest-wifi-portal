@@ -4,9 +4,31 @@
 <div class="approvals">
 {% for r in requests %}
   {% set uids = r.contact_uids %}
+  {% if r.kind == 'new_contact' %}
   <article class="approval">
     <div class="chips">
       <span class="who">{{ r.contact_name }}</span>
+      <span class="pill warn">Not in contacts</span>
+      <span class="exp">expires in {{ r.expires_at|until }}</span>
+    </div>
+    <div class="meta">
+      <span>Phone <b class="mono">{{ r.entered_phone }}</b></span>
+      <span>Entered birthday <b>{{ r.entered_birthday }}</b></span>
+      <span>{{ r.user_agent|device_hint }}</span>
+      <span class="mono">{{ r.mac }}</span>
+      <span class="mono">{{ r.client_ip }}</span>
+      <span>{{ r.created_at|ago }}</span>
+    </div>
+    <div class="chips">
+      <button class="chip primary" hx-post="/admin/approvals/{{ r.id }}/resolve" hx-vals='{"decision":"approve"}' hx-target="#flash">Approve and add to contacts</button>
+      <button class="chip danger" hx-post="/admin/approvals/{{ r.id }}/resolve" hx-vals='{"decision":"deny"}' hx-target="#flash">Deny</button>
+    </div>
+  </article>
+  {% else %}
+  <article class="approval">
+    <div class="chips">
+      <span class="who">{{ r.contact_name }}</span>
+      <span class="pill off">No birthday on file</span>
       {% if uids|length > 1 %}<span class="pill warn">{{ uids|length }} contacts match</span>{% endif %}
       <span class="exp">expires in {{ r.expires_at|until }}</span>
     </div>
@@ -38,6 +60,7 @@
       <button class="chip danger" hx-post="/admin/approvals/{{ r.id }}/resolve" hx-vals='{"decision":"deny"}' hx-target="#flash">Deny</button>
     </div>
   </article>
+  {% endif %}
 {% endfor %}
 </div>
 {% endif %}
@@ -47,7 +70,7 @@
   <tbody>
   {% for r in recent %}
   <tr>
-    <td data-label="Recently decided">{{ r.contact_name }}</td>
+    <td data-label="Recently decided">{{ r.contact_name }}{% if r.kind == 'new_contact' %} <span class="pill warn">{{ 'Added to contacts' if r.status == 'approved' else 'Not in contacts' }}</span>{% endif %}</td>
     <td data-label="Result"><span class="pill {{ 'ok' if r.status.startswith('approved') else ('bad' if r.status == 'denied' else 'off') }}">{{ r.status.replace('_', ' ') }}</span></td>
     <td data-label="By">{{ (r.decided_by or '').replace('_', ' ') }}</td>
     <td data-label="When">{{ r.decided_at|ago }}</td>

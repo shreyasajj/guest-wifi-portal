@@ -36,8 +36,10 @@ def test_wrong_birthday_is_generic_and_never_creates_approval(guest, dav, sessio
     r = login(guest, birthday="1990-01-01")
     assert r.status_code == 401 and "verify those details" in r.text
     assert session.exec(select(ApprovalRequest)).all() == []
+    # An unknown number goes on to the name step (accepted), still without an approval request.
     r2 = login(guest, phone="415 555 9999")
-    assert r2.status_code == 401 and "verify those details" in r2.text
+    assert r2.status_code == 303 and r2.headers["location"] == "/name"
+    assert session.exec(select(ApprovalRequest)).all() == []
 
 
 def test_unknown_mac_is_rejected(app, dav):
@@ -93,10 +95,13 @@ def test_denied_then_cooldown_message(guest, ha, dav):
     assert 'data-countdown="' in r.text
 
 
-def test_repeat_submission_reuses_pending_request(guest, ha, dav, session):
+def test_repeat_submission_reuses_pending_request(app, guest, ha, dav, session):
     dav.add("u1", "Sam", ["+14155550142"])
     login(guest)
-    login(guest)
+    # The same browser is held on the waiting page; a fresh session on the same device reuses the request.
+    assert guest.get("/", follow_redirects=False).headers["location"] == "/waiting"
+    with TestClient(app, client=(GUEST_IP, 50002)) as again:
+        assert login(again).headers["location"] == "/waiting"
     assert len(session.exec(select(ApprovalRequest)).all()) == 1
 
 

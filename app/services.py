@@ -74,7 +74,11 @@ def build_services(st: Settings, *, opn_transport=None, carddav_transport=None) 
         carddav=carddav,
         bus=bus,
         approvals=ApprovalService(
-            bus, carddav, ttl_seconds=st.approval_ttl_seconds, cooldown_seconds=st.approval_cooldown_seconds
+            bus,
+            carddav,
+            ttl_seconds=st.approval_ttl_seconds,
+            cooldown_seconds=st.approval_cooldown_seconds,
+            auto_approve_max_hours=st.auto_approve_max_hours,
         ),
         devices=DeviceService(bus, access),
         limiter=LoginLimiter(

@@ -72,6 +72,8 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
         operation = {
             "/": "Open guest portal",
             "/login": "Guest sign-in",
+            "/name": "Guest name for an unknown number",
+            "/start-over": "Start sign-in over",
             "/device": "Device registration",
             "/waiting": "Wait for approval",
             "/waiting/status": "Check approval status",
@@ -108,7 +110,7 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
 
     @app.exception_handler(StarletteHTTPException)
     async def _http_error(request: Request, exc: StarletteHTTPException):
-        if exc.status_code == 403 and request.url.path in {"/login", "/device"}:
+        if exc.status_code == 403 and request.url.path in {"/login", "/device", "/name", "/start-over"}:
             set_step("Validate session and form security")
             return failure_response(
                 request, exc, status=403, message="Your session expired or the form could not be verified. Please sign in again."

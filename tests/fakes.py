@@ -143,6 +143,8 @@ class FakeCardDAV:
         self.reports = 0
         self.puts: list[dict] = []
         self.conflicts_left = 0  # concurrent edits simulated before the next PUTs
+        self.created: list[str] = []  # hrefs of cards created with If-None-Match: *
+        self.create_status: int | None = None  # answer every create with this status instead
         self._rev = 0
 
     def add(self, uid: str, name: str, tels: list[str], bday: str | None = None, email: str | None = None) -> str:
@@ -181,6 +183,15 @@ class FakeCardDAV:
                 return httpx.Response(404)
             return httpx.Response(200, text=card["text"], headers={"ETag": card["etag"]})
         if request.method == "PUT":
+            if request.headers.get("If-None-Match") == "*":  # create a new card
+                if self.create_status:
+                    return httpx.Response(self.create_status)
+                if card:
+                    return httpx.Response(412)
+                self._rev += 1
+                self.cards[path] = {"text": request.content.decode(), "etag": f'"e{self._rev}"'}
+                self.created.append(path)
+                return httpx.Response(201, headers={"ETag": f'"e{self._rev}"'})
             if not card:
                 return httpx.Response(404)
             if self.conflicts_left > 0:

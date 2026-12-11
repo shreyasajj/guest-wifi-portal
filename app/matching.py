@@ -79,6 +79,11 @@ def normalize_phone(raw: str | None, region: str) -> str | None:
     return phonenumbers.format_number(num, phonenumbers.PhoneNumberFormat.E164)
 
 
+def mask_phone(phone: str | None) -> str | None:
+    """+14155550142 -> +14••••0142, for audit details."""
+    return phone[:3] + "•" * max(0, len(phone) - 7) + phone[-4:] if phone and len(phone) > 7 else phone
+
+
 @dataclass
 class Contact:
     uid: str

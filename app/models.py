@@ -59,10 +59,16 @@ class ApprovalStatus(str, Enum):
     expired = "expired"
 
 
+class ApprovalKind(str, Enum):
+    birthday = "birthday"  # the number is in your contacts, but none of them has a birthday
+    new_contact = "new_contact"  # the number isn't in your contacts; approving adds it
+
+
 class DecidedBy(str, Enum):
     admin_ui = "admin_ui"
     home_assistant = "home_assistant"
     system = "system"
+    auto_approve = "auto_approve"
 
 
 class Person(SQLModel, table=True):
@@ -110,9 +116,13 @@ class ApprovalRequest(SQLModel, table=True):
     __tablename__ = "approval_requests"
 
     id: str = Field(default_factory=lambda: uuid.uuid4().hex, primary_key=True)
-    contact_uids_json: str = "[]"
-    contact_name: str = ""
+    kind: str = ApprovalKind.birthday.value
+    contact_uids_json: str = "[]"  # empty for new_contact
+    contact_name: str = ""  # new_contact: "First Last" as the guest typed it
     entered_birthday: str = ""  # YYYY-MM-DD
+    entered_phone: str | None = None  # E.164; set for new_contact
+    entered_first_name: str | None = None
+    entered_last_name: str | None = None
     client_ip: str = ""
     mac: str = Field(index=True)
     user_agent: str | None = None
@@ -128,6 +138,13 @@ class ApprovalRequest(SQLModel, table=True):
     @property
     def contact_uids(self) -> list[str]:
         return json.loads(self.contact_uids_json or "[]")
+
+
+class Setting(SQLModel, table=True):
+    """Small key/value store for settings changed at runtime from the admin page (e.g. auto-approve)."""
+
+    key: str = Field(primary_key=True)
+    value: str = ""
 
 
 class LoginAttempt(SQLModel, table=True):

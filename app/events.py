@@ -28,6 +28,7 @@ EVENT_TYPES = {
     "approval_resolved",
     "device_updated",
     "person_access_changed",
+    "auto_approve_changed",
 }
 
 
