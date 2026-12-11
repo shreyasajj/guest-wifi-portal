@@ -249,3 +249,18 @@ details summary{cursor:pointer}
   .auto-custom .chip{flex:1 1 auto}
   .auto-approve>.chip{justify-self:stretch}
 }
+
+/* ---------- admin: applications and the Traefik generator ---------- */
+.app-form{display:grid;gap:14px;padding:16px;max-width:760px}
+.app-form label{display:grid;gap:4px;font-weight:600;font-size:.88rem}
+.app-form .admin-input{width:100%;box-sizing:border-box;font:500 .9rem var(--f-body)}
+.app-form textarea.admin-input{resize:vertical}
+.app-form .hint,.hint{color:var(--muted);font-size:.8rem;font-weight:500}
+.field-error{color:var(--bad);font-size:.84rem;font-weight:700}
+.warnings{list-style:none;margin:0;padding:0;display:grid;gap:8px}
+.copy-box{display:block;width:100%;box-sizing:border-box;margin:6px 0;font:.8rem/1.45 var(--f-mono);padding:10px;border-radius:10px;border:1px solid var(--line);background:var(--panel-2);color:var(--ink)}
+@media (max-width:760px){
+  .app-form .admin-input{font-size:16px;min-height:44px}
+  .app-form textarea.admin-input{min-height:84px}
+  .copy-box{font-size:.75rem}
+}

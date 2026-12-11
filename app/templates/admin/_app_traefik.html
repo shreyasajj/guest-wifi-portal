@@ -1,0 +1,13 @@
+{% if not app %}<div class="empty">No such application.</div>
+{% elif error %}<div class="flash bad" role="alert" style="margin:12px 16px">{{ error }}</div>
+{% else %}
+<div style="padding:0 16px 16px;display:grid;gap:12px">
+  {% if warnings %}<ul class="warnings">{% for w in warnings %}<li class="flash warn">{{ w }}</li>{% endfor %}</ul>{% endif %}
+  <div><b>File provider (dynamic configuration YAML)</b>
+    <textarea class="copy-box" id="traefik-yaml" readonly rows="18" spellcheck="false" aria-label="Traefik file provider YAML">{{ yaml }}</textarea>
+    <button class="chip plain" type="button" data-copy="traefik-yaml">Copy YAML</button></div>
+  <div><b>Docker labels (docker compose)</b>
+    <textarea class="copy-box" id="traefik-labels" readonly rows="14" spellcheck="false" aria-label="Traefik Docker labels">{{ labels }}</textarea>
+    <button class="chip plain" type="button" data-copy="traefik-labels">Copy labels</button></div>
+</div>
+{% endif %}

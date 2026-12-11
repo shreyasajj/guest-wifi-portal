@@ -1,0 +1,7 @@
+{% extends "admin/base.html" %}
+{% block main %}
+<section class="panel">
+  <div class="panel-h"><h2>Application not found</h2><a class="actions" href="/admin/apps">Back to applications</a></div>
+  <div class="empty">There is no application called <span class="mono">{{ app_id }}</span>. It may have been deleted.</div>
+</section>
+{% endblock %}

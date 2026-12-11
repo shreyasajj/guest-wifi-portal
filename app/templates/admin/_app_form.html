@@ -1,0 +1,43 @@
+{% macro err(name) %}{% if errors.get(name) %}<span class="field-error" role="alert">{{ errors[name] }}</span>{% endif %}{% endmacro %}
+<form class="app-form" method="post" action="{{ '/admin/apps' if creating else '/admin/apps/' ~ app.app_id ~ '/edit' }}">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token(request) }}">
+  {% if creating %}
+  <label>Application id<input class="admin-input" name="app_id" value="{{ values.app_id }}" required maxlength="63" pattern="[a-z0-9][a-z0-9\-]*" autocomplete="off">
+    <span class="hint">Lower-case letters, digits and "-". It goes into the middleware address as <span class="mono">app=</span> and can't be changed later.</span>{{ err('app_id') }}</label>
+  {% else %}
+  <div>Application id <b class="mono">{{ app.app_id }}</b></div>
+  {% endif %}
+  <label>Name<input class="admin-input" name="name" value="{{ values.name }}" maxlength="80" required>{{ err('name') }}</label>
+  <label>Description<input class="admin-input" name="description" value="{{ values.description }}" maxlength="300">{{ err('description') }}</label>
+  <label>Icon (an emoji or a few characters, optional)<input class="admin-input" name="icon" value="{{ values.icon }}" maxlength="16">{{ err('icon') }}</label>
+  <label>Public host name<input class="admin-input" name="hostname" value="{{ values.hostname }}" required placeholder="lock.home.example" autocomplete="off">
+    <span class="hint">Without scheme or port. Changing it ends every session.</span>{{ err('hostname') }}</label>
+  <div>
+    <div>Origin <b class="mono">{{ origin }}</b> &middot; sign-in callback <b class="mono">{{ callback_path }}</b> <span class="hint">(fixed; they follow the host name)</span></div>
+  </div>
+  <label>Who can sign in (policy)
+    <select class="admin-input" name="policy">
+      {% for value, label in [('verified_elevated', 'Verified elevated (guest network, elevated person, passkey)'), ('elevated', 'Elevated (guest network, elevated person)'), ('standard', 'Standard (any registered guest device)')] %}
+      <option value="{{ value }}" {% if values.policy == value %}selected{% endif %}>{{ label }}</option>
+      {% endfor %}
+    </select>
+    <span class="hint">Changing the policy ends every session. Verified elevated applications are reachable only from the guest networks, never from your trusted LAN.</span>{{ err('policy') }}</label>
+  <div class="flash warn" role="note">For a Standard or Elevated application, clients outside the guest networks pass without any check (existing behaviour of the check). "Selected people" therefore restricts guests only.</div>
+  {% if not passkeys_enabled %}<div class="flash warn" role="note">Passkeys are disabled in the portal's settings, so a verified elevated application denies everyone.</div>{% endif %}
+  <label>Audience
+    <select class="admin-input" name="audience">
+      <option value="all" {% if values.audience == 'all' %}selected{% endif %}>Everyone who meets the policy</option>
+      <option value="selected" {% if values.audience == 'selected' %}selected{% endif %}>Selected people only</option>
+    </select>{{ err('audience') }}</label>
+  <label><span><input type="checkbox" name="enabled" value="1" {% if values.enabled %}checked{% endif %}> Enabled</span>
+    <span class="hint">Disabling ends every session of the application.</span></label>
+  <label>Allowed return paths (one per line)<textarea class="admin-input" name="return_prefixes" rows="3">{{ values.return_prefixes }}</textarea>
+    <span class="hint">After signing in, a guest returns only to a path under one of these. Never under /_guest_auth/.</span>{{ err('return_prefixes') }}</label>
+  <label>Session lifetime, seconds (absolute)<input class="admin-input" name="session_absolute_seconds" value="{{ values.session_absolute_seconds }}" inputmode="numeric" required>{{ err('session_absolute_seconds') }}</label>
+  <label>Idle timeout, seconds<input class="admin-input" name="session_idle_seconds" value="{{ values.session_idle_seconds }}" inputmode="numeric" required>{{ err('session_idle_seconds') }}</label>
+  <label>Re-authentication window, seconds (0 = off)<input class="admin-input" name="reauth_seconds" value="{{ values.reauth_seconds }}" inputmode="numeric" required>
+    <span class="hint">A session whose passkey check is older than this must sign in with the passkey again.</span>{{ err('reauth_seconds') }}</label>
+  <label>Allowed networks (one CIDR per line, optional)<textarea class="admin-input" name="allowed_networks" rows="2" placeholder="10.0.20.0/25">{{ values.allowed_networks }}</textarea>
+    <span class="hint">Must lie inside the guest networks{% if guest_networks %} ({{ guest_networks }}){% endif %}. Empty means all of them.</span>{{ err('allowed_networks') }}</label>
+  <div><button class="chip primary" type="submit">{{ 'Add application' if creating else 'Save changes' }}</button></div>
+</form>
