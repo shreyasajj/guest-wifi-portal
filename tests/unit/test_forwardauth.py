@@ -18,7 +18,7 @@ from app.opnsense import OPNsenseClient
 from app.routes.forwardauth import name_header
 from app.workers import run_reconcile
 
-from .conftest import ADMIN_IP, GUEST_IP, GUEST_MAC, PROXY_IP, TOKEN
+from ..conftest import ADMIN_IP, GUEST_IP, GUEST_MAC, PROXY_IP, TOKEN
 from .test_blocking import MAYA, SAM, register
 from .test_flow import login
 

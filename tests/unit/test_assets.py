@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 
 from app.main import CSP
 
-from .conftest import ADMIN_IP, PROXY_IP, csrf
+from ..conftest import ADMIN_IP, PROXY_IP, csrf
 
 
 class AssetParser(HTMLParser):

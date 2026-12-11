@@ -18,7 +18,7 @@ from app.services import build_services
 from app.views import devices_view, people_view, status_view
 from app.workers import Sighting, apply_presence, run_reconcile
 
-from .conftest import GUEST_MAC, csrf
+from ..conftest import GUEST_MAC, csrf
 from .test_flow import login
 
 A, B = GUEST_MAC, "aa:bb:cc:00:00:02"

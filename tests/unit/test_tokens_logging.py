@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient
 from app.main import create_app
 from app.security import hash_token
 
-from .conftest import ADMIN_IP, GUEST_IP, GUEST_MAC, TOKEN
+from ..conftest import ADMIN_IP, GUEST_IP, GUEST_MAC, TOKEN
 from .test_blocking import MAYA, register
 from .test_forwardauth import ACCESS_TOKEN, ELEVATED, OTHER_IP, STANDARD, check, traefik  # noqa: F401 - fixture
 

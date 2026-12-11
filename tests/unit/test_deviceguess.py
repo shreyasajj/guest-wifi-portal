@@ -6,7 +6,7 @@ from sqlmodel import select
 from app.deviceguess import PHONE, Guess, guess, labels, name
 from app.models import Device, DeviceType
 
-from .conftest import csrf
+from ..conftest import csrf
 from .test_flow import login
 
 IPHONE = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1"

@@ -10,7 +10,7 @@ from app.carddav import CardDAVError
 from app.models import ApprovalRequest, AuditLog, Device, UnidentifiedDevice
 from app.opnsense import OPNsenseClient
 
-from .conftest import ADMIN_IP, GUEST_MAC, csrf
+from ..conftest import ADMIN_IP, GUEST_MAC, csrf
 from .test_flow import login
 
 OTHER_MAC = "aa:bb:cc:00:00:02"

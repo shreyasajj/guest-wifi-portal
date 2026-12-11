@@ -15,7 +15,7 @@ from app.models import AuditLog, Device, LoginAttempt
 from app.opnsense import OPNsenseError
 from app.workers import WorkerRunner
 
-from .conftest import ADMIN_IP, GUEST_MAC, csrf
+from ..conftest import ADMIN_IP, GUEST_MAC, csrf
 from .test_flow import login
 
 

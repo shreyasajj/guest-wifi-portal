@@ -8,7 +8,7 @@ from sqlmodel import select
 from app.models import ApprovalRequest, Device
 from app.security import resolve_client_ip
 
-from .conftest import ADMIN_IP, GUEST_IP, GUEST_MAC, PROXY_IP, csrf
+from ..conftest import ADMIN_IP, GUEST_IP, GUEST_MAC, PROXY_IP, csrf
 
 
 def login(c, phone="(415) 555-0142", birthday="1991-04-12"):
