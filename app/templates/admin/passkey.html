@@ -1,0 +1,7 @@
+{% extends "admin/base.html" %}
+{% block main %}
+<section class="panel">
+  <div class="panel-h"><h2>Passkey request</h2><a class="actions" href="/admin">Back to overview</a></div>
+  <div id="passkey-card" hx-get="/admin/passkeys/{{ pk }}/card" hx-trigger="refresh from:body, sse:passkey_approved, sse:passkey_denied, sse:passkey_expired, sse:passkey_cancelled, sse:passkey_revoked, sse:passkeys_reset">{% include "admin/_passkey_card.html" %}</div>
+</section>
+{% endblock %}

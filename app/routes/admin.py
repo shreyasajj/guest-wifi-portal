@@ -5,6 +5,8 @@ from __future__ import annotations
 import hmac
 import html
 import logging
+import time
+from urllib.parse import quote
 
 from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerificationError
@@ -29,13 +31,15 @@ from ..models import (
     Device,
     DeviceType,
     Event,
+    PasskeyCredential,
+    PasskeyStatus,
     Person,
     utcnow,
 )
 from ..opnsense import OPNsenseError
-from ..security import client_ip, csrf_protect, current_admin, require_admin_network
+from ..security import client_ip, csrf_protect, current_admin, require_admin_network, safe_admin_next
 from ..templating import templates
-from ..views import people_view, sse_stream, status_view, unidentified_view
+from ..views import dashboard_requests, pending_passkeys, people_view, sse_stream, status_view, unidentified_view
 
 log = logging.getLogger(__name__)
 
@@ -90,6 +94,32 @@ async def _contacts_for_picker(request: Request) -> list[Contact]:
         return []
 
 
+def login_url(next_url: str = "", error: str = "") -> str:
+    """The sign-in page, remembering where to return to (only ever a safe /admin/ path)."""
+    params = []
+    if error:
+        params.append("error=" + quote(error, safe="").replace("%20", "+"))
+    if next_url := safe_admin_next(next_url):
+        params.append("next=" + quote(next_url, safe="/"))
+    return "/admin/login" + ("?" + "&".join(params) if params else "")
+
+
+def signed_in(request: Request, name: str, *, login_at: int | None = None, **extra) -> None:
+    """Start the admin session. `login_at` (default: now) is what ADMIN_SENSITIVE_REAUTH_SECONDS is
+    measured from."""
+    request.session.clear()
+    request.session["admin"] = {"name": name, **extra, "login_at": int(time.time()) if login_at is None else login_at}
+
+
+def oidc_auth_time(id_token: dict) -> int | None:
+    """When the identity provider says the admin actually signed in: the ID token's `auth_time` (checked
+    by Authlib with the token's signature), never later than now. None when the token has no usable value."""
+    value = id_token.get("auth_time")
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return min(int(value), int(time.time()))
+
+
 # ------------------------------------------------------------------ auth
 @router.get("/login")
 async def login_page(request: Request):
@@ -102,20 +132,25 @@ async def login_page(request: Request):
             "oidc_label": st.oidc_label,
             "password": bool(st.admin_password_hash),
             "error": request.query_params.get("error"),
+            "next": safe_admin_next(request.query_params.get("next")),
         },
     )
 
 
 @router.post("/login", dependencies=[Depends(csrf_protect)])
 async def login_submit(
-    request: Request, username: str = Form(""), password: str = Form(""), session: Session = Depends(get_session)
+    request: Request,
+    username: str = Form(""),
+    password: str = Form(""),
+    next: str = Form(""),
+    session: Session = Depends(get_session),
 ):
     svc = _svc(request)
     st = svc.settings
     key = "admin:" + client_ip(request)
     wait = svc.limiter.retry_after(session, key, None)
     if wait:
-        return RedirectResponse(f"/admin/login?error=Too+many+attempts.+Try+again+in+{wait}s", status_code=303)
+        return RedirectResponse(login_url(next, f"Too many attempts. Try again in {wait}s"), status_code=303)
     ok = False
     if st.admin_password_hash and hmac.compare_digest(username.strip(), st.admin_username):
         try:
@@ -130,10 +165,9 @@ async def login_submit(
         detail={"ip": client_ip(request), "via": "password"},
     )
     if not ok:
-        return RedirectResponse("/admin/login?error=Wrong+username+or+password", status_code=303)
-    request.session.clear()
-    request.session["admin"] = {"name": username, "via": "password"}
-    return RedirectResponse("/admin", status_code=303)
+        return RedirectResponse(login_url(next, "Wrong username or password"), status_code=303)
+    signed_in(request, username, via="password")
+    return RedirectResponse(safe_admin_next(next) or "/admin", status_code=303)
 
 
 @router.get("/oidc/login")
@@ -142,12 +176,18 @@ async def oidc_login(request: Request):
     if not oauth:
         raise HTTPException(404)
     st = _svc(request).settings
+    request.session["admin_next"] = safe_admin_next(request.query_params.get("next"))
     redirect_uri = (
         (st.public_admin_url.rstrip("/") + "/admin/oidc/callback")
         if st.public_admin_url
         else str(request.url_for("oidc_callback"))
     )
-    return await oauth.oidc.authorize_redirect(request, redirect_uri)
+    # Always ask for a real sign-in: an existing identity provider session must not count as a fresh one
+    # for ADMIN_SENSITIVE_REAUTH_SECONDS. The callback takes the sign-in time from the ID token's auth_time.
+    extra = {"prompt": "login"}
+    if st.admin_sensitive_reauth_seconds > 0:
+        extra["max_age"] = st.admin_sensitive_reauth_seconds
+    return await oauth.oidc.authorize_redirect(request, redirect_uri, **extra)
 
 
 @router.get("/oidc/callback", name="oidc_callback")
@@ -160,6 +200,7 @@ async def oidc_callback(request: Request, session: Session = Depends(get_session
     try:
         token = await oauth.oidc.authorize_access_token(request)
         claims = dict(token.get("userinfo") or {})
+        auth_time = oidc_auth_time(claims)  # from the validated ID token, before userinfo can add anything
         try:
             claims.update(await oauth.oidc.userinfo(token=token))
         except Exception:  # noqa: BLE001 - userinfo is optional when the ID token has the claims
@@ -175,10 +216,19 @@ async def oidc_callback(request: Request, session: Session = Depends(get_session
     if allowed and not set(groups) & set(allowed):
         audit(session, "admin_login_failed", actor=name, detail={"via": "oidc", "reason": "group", "groups": groups})
         return RedirectResponse("/admin/login?error=Your+account+isn%27t+allowed+here", status_code=303)
-    request.session.clear()
-    request.session["admin"] = {"name": name, "via": "oidc", "sub": claims.get("sub")}
-    audit(session, "admin_login", actor=name, detail={"via": "oidc", "ip": client_ip(request)})
-    return RedirectResponse("/admin", status_code=303)
+    next_url = safe_admin_next(request.session.get("admin_next"))
+    if auth_time is None:
+        # Unknown sign-in time: counts as old, so sensitive actions are refused (see recent_login).
+        signed_in(request, name, via="oidc", sub=claims.get("sub"), login_at=0, login_time_unknown=True)
+    else:
+        signed_in(request, name, via="oidc", sub=claims.get("sub"), login_at=auth_time)
+    audit(
+        session,
+        "admin_login",
+        actor=name,
+        detail={"via": "oidc", "ip": client_ip(request), "auth_time_reported": auth_time is not None},
+    )
+    return RedirectResponse(next_url or "/admin", status_code=303)
 
 
 @router.post("/logout", dependencies=[Depends(csrf_protect)])
@@ -191,7 +241,8 @@ async def logout(request: Request):
 @router.get("")
 async def dashboard(request: Request, admin: dict = Depends(require_admin), session: Session = Depends(get_session)):
     set_step("Read recent error diagnostics")
-    return _page(request, "admin/dashboard.html", admin, "dashboard", **_error_summary(session))
+    show_passkeys = _svc(request).settings.passkeys_enabled or bool(pending_passkeys(session))
+    return _page(request, "admin/dashboard.html", admin, "dashboard", show_passkeys=show_passkeys, **_error_summary(session))
 
 
 @router.get("/people")
@@ -324,8 +375,10 @@ async def partial(name: str, request: Request, admin: dict = Depends(require_adm
     elif name == "auto":
         ctx["auto"] = _svc(request).approvals.auto_approve_state(session)
         ctx["scopes"] = AUTO_SCOPES
+    elif name == "passkeys":
+        ctx["requests"] = dashboard_requests(session, _svc(request).settings)
     elif name == "badge":
-        ctx["count"] = status_view(session)["pending_approvals"]
+        ctx["count"] = status_view(session)["pending_approvals"] + len(pending_passkeys(session))
     elif name == "stats":
         ctx["s"] = status_view(session)
     elif name == "people":
@@ -333,6 +386,7 @@ async def partial(name: str, request: Request, admin: dict = Depends(require_adm
         level = AccessLevel(access) if access in {a.value for a in AccessLevel} else None
         ctx["people"] = people_view(session, access_level=level)
         ctx["access_filter"] = level.value if level else ""
+        ctx["passkey_counts"] = _passkey_counts(session)
     elif name == "devices":
         ctx["devices"] = session.exec(
             select(Device).order_by(col(Device.revoked), col(Device.online).desc(), col(Device.last_seen).desc())
@@ -348,6 +402,18 @@ async def partial(name: str, request: Request, admin: dict = Depends(require_adm
     else:
         raise HTTPException(404)
     return templates.TemplateResponse(request, f"admin/_{name}.html", ctx)
+
+
+def _passkey_counts(session: Session) -> dict[str, dict[str, int]]:
+    """Per person: how many passkeys are pending and approved (for the People page)."""
+    counts: dict[str, dict[str, int]] = {}
+    live = (PasskeyStatus.pending.value, PasskeyStatus.approved.value)
+    rows = session.exec(
+        select(PasskeyCredential.person_uid, PasskeyCredential.status).where(col(PasskeyCredential.status).in_(live))
+    ).all()
+    for uid, status in rows:
+        counts.setdefault(uid, {"pending": 0, "approved": 0})[status] += 1
+    return counts
 
 
 async def _contact_names(request: Request, uids: set[str]) -> dict[str, Contact]:

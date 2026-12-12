@@ -1,0 +1,33 @@
+{% extends "admin/base.html" %}
+{% block head %}<script src="{{ url_for('static', path='admin_apps.js').path }}" defer></script>{% endblock %}
+{% block main %}
+{% if saved %}<div class="flash ok" role="status">{{ 'Application added.' if saved == 'created' else 'Saved.' }}{% if saved == 'updated' %} If you changed the policy, host or enabled state, every session of it ended.{% endif %}</div>{% endif %}
+<section class="panel">
+  <div class="panel-h"><h2>{{ app.icon }} {{ app.name or app.app_id }}</h2><span class="sub">{{ app.hostname }}</span><a class="actions" href="/admin/apps">Back to applications</a></div>
+  {% include "admin/_app_form.html" %}
+</section>
+<section class="panel">
+  <div class="panel-h"><h2>Who may use it</h2></div>
+  <div hx-get="/admin/apps/{{ app.app_id }}/section/grants" hx-trigger="load, refresh from:body"><div class="empty">Loading…</div></div>
+</section>
+<section class="panel">
+  <div class="panel-h"><h2>Signed-in sessions</h2></div>
+  <div hx-get="/admin/apps/{{ app.app_id }}/section/sessions" hx-trigger="load, refresh from:body, sse:app_session_started, sse:app_session_revoked"><div class="empty">Loading…</div></div>
+</section>
+<section class="panel">
+  <div class="panel-h"><h2>Traefik configuration</h2><span class="sub">Copy it into your own Traefik setup. The portal never changes Traefik.</span></div>
+  <form class="app-form" hx-get="/admin/apps/{{ app.app_id }}/section/traefik" hx-target="#traefik-out" hx-trigger="submit, load">
+    <p class="hint" style="margin:0">Leave a field blank to keep its &lt;placeholder&gt;.</p>
+    <label>Entry point<input class="admin-input" name="entrypoint" placeholder="websecure" maxlength="63" autocomplete="off"></label>
+    <label>Certificate resolver<input class="admin-input" name="cert_resolver" placeholder="letsencrypt" maxlength="63" autocomplete="off"></label>
+    <label>Portal URL (reachable from Traefik)<input class="admin-input" name="portal_url" placeholder="http://guest-portal:8000" autocomplete="off"></label>
+    <label>Application backend URL<input class="admin-input" name="backend_url" placeholder="http://lock:8123" autocomplete="off"></label>
+    <label>Portal service name (Docker labels)<input class="admin-input" name="portal_service" placeholder="guest-portal@docker" autocomplete="off"></label>
+    <label>Authelia middleware (optional)<input class="admin-input" name="authelia_middleware" placeholder="authelia@file" autocomplete="off"></label>
+    <label>Existing IP allowlist middleware (optional)<input class="admin-input" name="allowlist_middleware" placeholder="lan-only@file" autocomplete="off"></label>
+    <label>Path prefix (optional)<input class="admin-input" name="path_prefix" placeholder="/lovelace" autocomplete="off"></label>
+    <div><button class="chip primary" type="submit">Generate</button></div>
+  </form>
+  <div id="traefik-out"></div>
+</section>
+{% endblock %}

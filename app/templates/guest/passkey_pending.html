@@ -1,0 +1,17 @@
+{% extends "guest/base.html" %}
+{% block title %}Waiting for approval · {{ site_name }}{% endblock %}
+{% block card %}
+<h1>One moment</h1>
+<div class="form" data-pk-reload="{{ reload }}">
+  <p class="ttl">Your passkey is waiting for the administrator.</p>
+  {% if confirm_code %}
+  <p class="muted">When the administrator asks, read them this code:</p>
+  <p class="error-reference">{{ confirm_code }}</p>
+  {% else %}
+  <p class="muted">A passkey request from another device is waiting. If that was not you, tell the administrator.</p>
+  {% endif %}
+  <div class="spinner" role="progressbar" aria-label="Waiting for approval"></div>
+  <p class="note">Keep this page open; sign-in to {{ app_name }} continues once the passkey is approved.</p>
+</div>
+{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', path='passkeys.js').path }}" defer></script>{% endblock %}

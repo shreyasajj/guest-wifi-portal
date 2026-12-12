@@ -1,5 +1,11 @@
 {% extends "admin/base.html" %}
 {% block main %}
+{% if show_passkeys %}
+<section class="panel">
+  <div class="panel-h"><h2>Passkey requests</h2><span class="sub">Guests asking to use a passkey for protected applications</span></div>
+  <div id="passkeys" hx-get="/admin/partials/passkeys" hx-trigger="load, refresh from:body, sse:passkey_requested, sse:passkey_approved, sse:passkey_denied, sse:passkey_expired, sse:passkey_cancelled, sse:passkeys_reset, every 30s"><div class="empty">Loading…</div></div>
+</section>
+{% endif %}
 <section class="panel">
   <div class="panel-h"><h2>Pending approvals</h2><span class="sub">Guests whose contact has no birthday on file, and numbers that aren't in your contacts</span></div>
   <div id="auto" hx-get="/admin/partials/auto" hx-trigger="load, refresh from:body, sse:auto_approve_changed"></div>

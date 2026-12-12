@@ -1,0 +1,17 @@
+{% if passkey %}
+<div class="passkey-panel">
+  {% if passkey.state == "none" and not passkey.dismissed %}
+  <p class="muted">Set up a passkey to securely access additional household services using Face ID, fingerprint, or your device PIN.</p>
+  <a class="btn" href="/passkeys">Set up passkey</a>
+  <form method="post" action="/passkeys/later">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token(request) }}">
+    <button class="link-btn" type="submit">Maybe later</button>
+  </form>
+  {% else %}
+  {% if passkey.state == "pending" %}<p class="muted">Your passkey is waiting for the administrator.</p>
+  {% elif passkey.state == "approved" %}<p class="muted">Passkey set up.</p>
+  {% elif passkey.state == "locked" %}<p class="muted">Your passkeys need the administrator.</p>{% endif %}
+  <p class="muted"><a class="link-btn" href="/passkeys">Manage passkeys</a></p>
+  {% endif %}
+</div>
+{% endif %}

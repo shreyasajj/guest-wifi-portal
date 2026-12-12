@@ -1,0 +1,13 @@
+{% extends "guest/base.html" %}
+{% block title %}Sign in · {{ site_name }}{% endblock %}
+{% block card %}
+<h1>Sign in to {{ app_name }}</h1>
+<div class="form">
+  <p class="ttl">Use your passkey to continue.</p>
+  <p class="muted">Your phone or computer will ask for your fingerprint, face or screen lock.</p>
+  <button class="btn" type="button" data-pk-signin data-pk-tx="{{ tx }}" data-pk-options="/auth/passkey/options"
+          data-pk-verify="/auth/passkey/verify" data-pk-csrf="{{ csrf_token(request) }}">Continue with passkey</button>
+  <p class="note" data-pk-status role="status"></p>
+</div>
+{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', path='passkeys.js').path }}" defer></script>{% endblock %}

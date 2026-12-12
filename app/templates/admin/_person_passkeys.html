@@ -1,0 +1,86 @@
+{% if not person %}<div class="empty">No such person.</div>{% else %}
+<div class="chips" style="padding:12px 16px">
+  <span>Passkey state</span>
+  <span class="pill {{ 'ok' if state == 'approved' else ('warn' if state in ('pending', 'locked') else 'off') }}">{{ state }}</span>
+  {% if state == 'locked' %}<span class="sub">They had a passkey, none is approved now, and they can't enrol a new one themselves. Reset passkeys to let them start again.</span>{% endif %}
+  {% if not enabled %}<span class="sub">Passkeys are disabled in the portal's settings.</span>{% endif %}
+</div>
+
+<h3 style="margin:8px 16px 0">Passkeys</h3>
+{% if not creds %}<div class="empty">No passkeys registered.</div>{% else %}
+<div class="table-wrap"><table class="stack">
+<thead><tr><th>Name</th><th>Status</th><th>Kind</th><th>Registered</th><th>Approved</th><th>Last used</th><th>Approved by</th><th>Revoked by</th><th>Reported by the authenticator</th><th></th></tr></thead>
+<tbody>
+{% for c in creds %}
+<tr>
+  <td data-label="Name"><b>{{ c.name }}</b></td>
+  <td data-label="Status"><span class="pill {{ 'ok' if c.status == 'approved' else ('warn' if c.status == 'pending' else 'bad') }}">{{ c.status }}</span></td>
+  <td data-label="Kind">{{ c.kind }}</td>
+  <td data-label="Registered">{{ c.created_at|utc }}</td>
+  <td data-label="Approved">{% if c.status in ('approved', 'revoked') and c.decided_at %}{{ c.decided_at|utc }}{% endif %}</td>
+  <td data-label="Last used">{{ c.last_used_at|ago }}</td>
+  <td data-label="Approved by">{% if c.status in ('approved', 'revoked') and c.decided_at %}{{ c.decided_by or '' }}{% endif %}</td>
+  <td data-label="Revoked by">{{ c.revoked_by or '' }}</td>
+  <td data-label="Reported by the authenticator">{{ 'multi-device (can sync)' if c.device_type == 'multi_device' else ('single device' if c.device_type == 'single_device' else 'no type reported') }}{% if c.backed_up %}, backed up{% endif %}{% if c.transports %}, via {{ c.transports|join(', ') }}{% endif %}{% if c.aaguid and c.aaguid != '00000000-0000-0000-0000-000000000000' %}<br><small class="mono">AAGUID {{ c.aaguid }}</small>{% endif %}<br><small style="color:var(--muted)">Self-reported; it does not identify a physical device.</small></td>
+  <td data-label="">
+    <div class="chips" style="justify-content:flex-end">
+      {% if c.status == 'pending' %}<a class="chip primary" href="/admin/passkeys/{{ c.id }}">Review</a>{% endif %}
+      {% if c.status in ('pending', 'approved') %}
+      <details><summary class="chip plain">Rename</summary>
+        <form class="inline-form picker" hx-post="/admin/passkeys/{{ c.id }}/rename" hx-target="#flash">
+          <input name="name" value="{{ c.name }}" aria-label="Passkey name" maxlength="60" required>
+          <button class="chip primary" type="submit">Save</button>
+        </form>
+      </details>
+      {% endif %}
+      {% if c.status == 'approved' %}
+      <button class="chip danger" hx-post="/admin/passkeys/{{ c.id }}/revoke" hx-target="#flash"
+        hx-confirm="Revoke the passkey {{ c.name }}? Application sessions it started end now.">Revoke</button>
+      {% endif %}
+    </div>
+  </td>
+</tr>
+{% endfor %}
+</tbody></table></div>
+{% endif %}
+
+<h3 style="margin:16px 16px 0">Application sessions</h3>
+{% if not sessions %}<div class="empty">No signed-in application sessions.</div>{% else %}
+<div class="table-wrap"><table class="stack">
+<thead><tr><th>Application</th><th>Passkey</th><th>Started</th><th>Last seen</th><th>Expires</th><th>From</th><th></th></tr></thead>
+<tbody>
+{% for s in sessions %}{% set a = apps.get(s.app_id) %}
+<tr>
+  <td data-label="Application">{{ a.name if a else s.app_id }}</td>
+  <td data-label="Passkey">{{ cred_names.get(s.credential_pk, '') }}</td>
+  <td data-label="Started">{{ s.created_at|utc }}</td>
+  <td data-label="Last seen">{{ s.last_seen_at|ago }}</td>
+  <td data-label="Expires">{{ s.expires_at|utc }}</td>
+  <td data-label="From">{{ s.user_agent|device_hint }}{% if s.created_ip %} <span class="mono">{{ s.created_ip }}</span>{% endif %}</td>
+  <td data-label=""><button class="chip danger" hx-post="/admin/sessions/{{ s.id }}/revoke" hx-target="#flash"
+    hx-confirm="Sign this session out now?">Revoke</button></td>
+</tr>
+{% endfor %}
+</tbody></table></div>
+<div class="chips" style="padding:8px 16px"><button class="chip danger" hx-post="/admin/people/{{ uid }}/sessions/revoke-all" hx-target="#flash"
+  hx-confirm="Sign {{ person.display_name }} out of every protected application?">Revoke all sessions</button></div>
+{% endif %}
+
+<h3 style="margin:16px 16px 0">Reset passkeys</h3>
+<div style="padding:8px 16px 16px">
+  <p class="sub" style="margin:0 0 8px">For a lost phone or lost credential provider. Revokes all their passkeys, cancels pending requests, and ends their application sessions and sign-in codes. Their Wi-Fi devices, elevated access, application grants and contact are not touched. Their next passkey is a replacement and needs your approval.{% if reauth_seconds %} You must have signed in within the last {{ reauth_seconds|span }}; otherwise you will be asked to sign in again first.{% endif %}</p>
+  <button class="chip danger" hx-post="/admin/people/{{ uid }}/passkeys/reset" hx-target="#flash"
+    hx-confirm="Reset all passkeys for {{ person.display_name }}? Every passkey is revoked and every application session ends. This cannot be undone.">Reset passkeys</button>
+</div>
+
+<h3 style="margin:8px 16px 0">History</h3>
+{% if not history %}<div class="empty">No passkey events yet.</div>{% else %}
+<div class="table-wrap"><table class="stack">
+<thead><tr><th>When</th><th>Action</th><th>By</th></tr></thead>
+<tbody>
+{% for h in history %}
+<tr><td data-label="When">{{ h.at|utc }}</td><td data-label="Action">{{ h.action.replace('_', ' ') }}</td><td data-label="By">{{ h.actor }}</td></tr>
+{% endfor %}
+</tbody></table></div>
+{% endif %}
+{% endif %}

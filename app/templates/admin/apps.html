@@ -1,0 +1,7 @@
+{% extends "admin/base.html" %}
+{% block main %}
+<section class="panel">
+  <div class="panel-h"><h2>Protected applications</h2><span class="sub">Websites behind Traefik that ask this portal who is allowed in</span><a class="actions" href="/admin/apps/_new">Add application</a></div>
+  <div hx-get="/admin/apps/_list" hx-trigger="load, refresh from:body, sse:app_session_started, sse:app_session_revoked"><div class="empty">Loading…</div></div>
+</section>
+{% endblock %}

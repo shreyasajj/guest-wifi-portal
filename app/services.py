@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 
 from .approvals import ApprovalService
@@ -10,7 +11,11 @@ from .devices import DeviceService
 from .events import EventBus
 from .forwardauth import NeighborResolver
 from .opnsense import AccessController, OPNsenseClient
+from .passkeys import PasskeyService
+from .protected import ProtectedAppService
 from .ratelimit import LimitPolicy, LoginLimiter
+
+log = logging.getLogger(__name__)
 
 
 @dataclass
@@ -24,6 +29,8 @@ class Services:
     devices: DeviceService
     limiter: LoginLimiter
     neighbors: NeighborResolver
+    passkeys: PasskeyService
+    protected: ProtectedAppService
 
     async def aclose(self) -> None:
         await self.opn.aclose()
@@ -67,6 +74,21 @@ def build_services(st: Settings, *, opn_transport=None, carddav_transport=None) 
         transport=carddav_transport,
     )
     bus = EventBus()
+    for problem in st.webauthn_origin_problems():
+        log.error("passkeys: %s", problem)
+    overlaps = st.passkey_proxy_overlaps()
+    for reason in st.passkey_disabled_reasons():
+        log.log(logging.ERROR if reason in overlaps else logging.INFO, "passkeys disabled: %s", reason)
+    passkeys = PasskeyService(bus, st)
+    protected = ProtectedAppService(bus, st)
+    passkeys.on_sessions_revoke = protected.on_sessions_revoke
+    devices = DeviceService(bus, access)
+    # Delete a removed person's rows before the person row (foreign keys are enforced); sessions and
+    # transactions reference passkey credentials, so they go first.
+    devices.person_purgers.append(passkeys.purge_person)
+    devices.person_purgers.insert(0, protected.purge_person)
+    devices.person_disqualifiers.append(lambda session, uid: passkeys.on_person_disqualified(session, uid, join=True))
+    devices.device_retirers.append(protected.revoke_for_mac)
     return Services(
         settings=st,
         opn=opn,
@@ -80,11 +102,13 @@ def build_services(st: Settings, *, opn_transport=None, carddav_transport=None) 
             cooldown_seconds=st.approval_cooldown_seconds,
             auto_approve_max_hours=st.auto_approve_max_hours,
         ),
-        devices=DeviceService(bus, access),
+        devices=devices,
         limiter=LoginLimiter(
             LimitPolicy(
                 st.login_max_failures, st.login_window_seconds, st.login_backoff_base_seconds, st.login_backoff_max_seconds
             )
         ),
         neighbors=NeighborResolver(opn, st.guest_interface_list, st.forward_auth_neighbor_cache_seconds),
+        passkeys=passkeys,
+        protected=protected,
     )

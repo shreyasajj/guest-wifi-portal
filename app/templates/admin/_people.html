@@ -16,6 +16,8 @@
     <span class="pill {{ 'bad' if d.revoked else ('ok' if d.online else 'off') }}" title="{{ d.mac }} · {{ d.access_level }} access">{{ d.label }}{% if d.type == 'phone' and not d.revoked %} ★{% endif %}</span>
   {% endfor %}</div></td>
   <td data-label="" style="text-align:right"><div class="chips" style="justify-content:flex-end">
+    {% set pk = passkey_counts.get(p.person_uid) %}
+    {% if p.access_level == 'elevated' or pk %}<a class="chip plain" href="/admin/people/{{ p.person_uid }}/passkeys">Passkeys{% if pk and pk.pending %} <span class="pill warn">{{ pk.pending }} waiting</span>{% endif %}</a>{% endif %}
     {% if p.access_level == 'elevated' %}
     <button class="chip plain" hx-post="/admin/people/{{ p.person_uid }}/access" hx-vals='{"access_level": "standard"}' hx-target="#flash"
       hx-confirm="Revoke elevated access for {{ p.name }}? All their devices lose access to elevated-only sites on their next request. Standard access stays.">Revoke elevated</button>

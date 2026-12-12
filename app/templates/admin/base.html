@@ -7,6 +7,7 @@
 <link rel="stylesheet" href="{{ url_for('static', path='portal.css').path }}">
 <script src="{{ url_for('static', path='htmx.min.js').path }}" defer></script>
 <script src="{{ url_for('static', path='htmx-sse.js').path }}" defer></script>
+{% block head %}{% endblock %}
 </head>
 <body class="admin" hx-ext="sse" sse-connect="/admin/events" hx-headers='{"X-CSRF-Token": "{{ csrf_token(request) }}"}'>
 <div class="scene">{{ admin_scene|safe }}</div>
@@ -19,8 +20,9 @@
 </header>
 <nav class="tabs" aria-label="Sections">
   <a href="/admin" {% if active == 'dashboard' %}aria-current="page"{% endif %}>Overview
-    <span hx-get="/admin/partials/badge" hx-trigger="load, refresh from:body, sse:approval_requested, sse:approval_resolved" hx-swap="innerHTML"></span></a>
+    <span hx-get="/admin/partials/badge" hx-trigger="load, refresh from:body, sse:approval_requested, sse:approval_resolved, sse:passkey_requested, sse:passkey_approved, sse:passkey_denied, sse:passkey_expired, sse:passkey_cancelled, sse:passkeys_reset" hx-swap="innerHTML"></span></a>
   <a href="/admin/people" {% if active == 'people' %}aria-current="page"{% endif %}>People</a>
+  <a href="/admin/apps" {% if active == 'apps' %}aria-current="page"{% endif %}>Applications</a>
   <a href="/admin/devices" {% if active == 'devices' %}aria-current="page"{% endif %}>Devices</a>
   <a href="/admin/unidentified" {% if active == 'unidentified' %}aria-current="page"{% endif %}>Unidentified</a>
   <a href="/admin/audit" {% if active == 'audit' %}aria-current="page"{% endif %}>Audit log</a>

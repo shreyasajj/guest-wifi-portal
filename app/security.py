@@ -9,6 +9,8 @@ import secrets
 
 from fastapi import HTTPException, Request
 
+from .paths import clean_path
+
 _CSRF_KEY = "csrf"
 
 
@@ -76,6 +78,24 @@ def require_admin_network(request: Request) -> None:
 
 def current_admin(request: Request) -> dict | None:
     return request.session.get("admin")
+
+
+NEXT_MAX = 300
+NEXT_REFUSED = ("/admin/login", "/admin/logout", "/admin/oidc/")
+
+
+def safe_admin_next(value: str | None) -> str:
+    """Where to send an admin after signing in: only a same-origin path under /admin/ ("" otherwise).
+    The path must already be in its final form: no "." or ".." segment and no double encoding, in the
+    raw or the percent-decoded form, no backslash or control character, and both forms under /admin/.
+    The sign-in pages themselves are refused so a link can't loop."""
+    if not value or len(value) > NEXT_MAX:
+        return ""
+    parts = clean_path(value)
+    if parts is None or not all(p.startswith("/admin/") and not p.startswith(NEXT_REFUSED) for p in parts):
+        return ""
+    # The same string, put back on its fixed prefix: what leaves here always starts with "/admin/".
+    return "/admin/" + value[len("/admin/") :]
 
 
 def _bearer(request: Request) -> str:

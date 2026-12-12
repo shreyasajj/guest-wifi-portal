@@ -23,6 +23,8 @@ NON_FAILURE_REASONS = {
     "no_mac",
     "invalid_input",
     "backend_error",
+    "passkey_enroll",  # passkey ceremonies have their own limits (app.passkeys)
+    "passkey_auth_failed",
 }
 
 

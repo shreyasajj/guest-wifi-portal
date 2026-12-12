@@ -1,0 +1,21 @@
+{% if not app %}<div class="empty">No such application.</div>{% elif not sessions %}<div class="empty">Nobody is signed in to this application.</div>{% else %}
+<div class="table-wrap"><table class="stack">
+<thead><tr><th>Person</th><th>Passkey</th><th>Started</th><th>Last seen</th><th>Expires</th><th>From</th><th></th></tr></thead>
+<tbody>
+{% for s in sessions %}{% set p = people.get(s.person_uid) %}
+<tr>
+  <td data-label="Person"><b>{{ p.display_name if p else s.person_uid }}</b></td>
+  <td data-label="Passkey">{{ creds.get(s.credential_pk, '') }}</td>
+  <td data-label="Started">{{ s.created_at|utc }}</td>
+  <td data-label="Last seen">{{ s.last_seen_at|ago }}</td>
+  <td data-label="Expires">{{ s.expires_at|utc }}</td>
+  <td data-label="From">{{ s.user_agent|device_hint }}{% if s.created_ip %} <span class="mono">{{ s.created_ip }}</span>{% endif %}</td>
+  <td data-label=""><button class="chip danger" hx-post="/admin/sessions/{{ s.id }}/revoke" hx-target="#flash" hx-confirm="Sign this session out now?">Revoke</button></td>
+</tr>
+{% endfor %}
+</tbody></table></div>
+{% endif %}
+{% if app %}
+<div class="chips" style="padding:8px 16px"><button class="chip danger" hx-post="/admin/apps/{{ app.app_id }}/sessions/revoke-all" hx-target="#flash"
+  hx-confirm="End every session of {{ app.name or app.app_id }}? Everyone signs in again with their passkey.">Revoke all sessions</button></div>
+{% endif %}

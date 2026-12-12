@@ -4,14 +4,15 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from sqlmodel import Session, delete, select
 
 from .blocksync import has_blocked_source
-from .db import session_scope
+from .db import immediate, session_scope
 from .diagnostics import set_step
-from .events import EventBus, audit
+from .events import EventBus, audit, publish_deferred
 from .matching import Contact
 from .models import AccessLevel, Device, DeviceType, Person, UnidentifiedDevice, access_level_of, iso, utcnow
 from .opnsense import AccessController
@@ -107,6 +108,24 @@ class DeviceService:
     def __init__(self, bus: EventBus, access: AccessController):
         self.bus = bus
         self.access = access
+        # Called as purger(session, person_uid) inside remove_person_if_orphaned's transaction, in list
+        # order, before the person row is deleted; they delete the person's rows in other tables and must
+        # not commit. A purger whose rows reference another purger's rows goes before it.
+        self.person_purgers: list[Callable[[Session, str], None]] = []
+        # Called as disqualifier(session, person_uid) when a person stops being elevated (demoted or
+        # blocked), inside the transaction that saves the change; they must not commit.
+        self.person_disqualifiers: list[Callable[[Session, str], object]] = []
+        # Called as retirer(session, mac) when a device is revoked, blocked, removed or given to another
+        # person, inside the transaction that saves the change; they must not commit.
+        self.device_retirers: list[Callable[[Session, str], None]] = []
+
+    def _retire(self, session: Session, mac: str) -> None:
+        for retire in self.device_retirers:
+            retire(session, mac)
+
+    def _disqualify(self, session: Session, person_uid: str) -> None:
+        for disqualify in self.person_disqualifiers:
+            disqualify(session, person_uid)
 
     async def register(
         self,
@@ -174,6 +193,8 @@ class DeviceService:
         if is_new:
             device = Device(mac=mac, first_seen=now)
         previous_owner = device.person_uid
+        if previous_owner and previous_owner != person.contact_uid:
+            self._retire(session, mac)  # sessions created from this device end with the old owner
         device.person_uid = person.contact_uid
         device.type = device_type.value
         device.nickname = (nickname or "").strip()[:60] or device.nickname
@@ -199,6 +220,7 @@ class DeviceService:
             detail={"person": person.contact_uid, "type": device.type, "ip": ip, "previous_owner": previous_owner, "new": is_new},
         )
         self.bus.publish(session, "new_device", device_payload(device, person))
+        publish_deferred(self.bus, session)
         if demoted:
             session.refresh(demoted)
             self.bus.publish(session, "device_updated", device_payload(demoted, person))
@@ -224,7 +246,9 @@ class DeviceService:
         device.revoke_reason = reason
         device.online = False
         session.add(device)
+        self._retire(session, device.mac)
         session.commit()
+        publish_deferred(self.bus, session)
         session.refresh(device)
         audit(session, "device_revoked", actor=actor, target=device.mac, detail={"reason": reason})
         if publish:
@@ -234,19 +258,35 @@ class DeviceService:
             self.remove_person_if_orphaned(session, device.person_uid, actor=actor)
         return device
 
-    def remove_person_if_orphaned(self, session: Session, person_uid: str, *, actor: str) -> bool:
-        """Delete a person who has no active devices left, along with their revoked device rows.
-        The audit log keeps the history. Signing in again recreates them from CardDAV."""
-        person = session.get(Person, person_uid)
+    @staticmethod
+    def _orphaned(session: Session, person_uid: str, *, fresh: bool = False) -> bool:
+        """The person exists, is not blocked and has no active (or blocked) device left."""
+        options = {"populate_existing": True} if fresh else {}
+        person = session.get(Person, person_uid, **options)
         if person is None or person.blocked:
             return False
-        devices = session.exec(select(Device).where(Device.person_uid == person_uid)).all()
-        if any(not d.revoked or d.blocked for d in devices):
-            return False
-        for d in devices:
-            session.delete(d)
-        session.delete(person)
-        session.commit()
+        devices = session.exec(select(Device).where(Device.person_uid == person_uid).execution_options(**options)).all()
+        return not any(not d.revoked or d.blocked for d in devices)
+
+    def remove_person_if_orphaned(self, session: Session, person_uid: str, *, actor: str) -> bool:
+        """Delete a person who has no active devices left, along with their revoked device rows.
+        The audit log keeps the history. Signing in again recreates them from CardDAV. Their passkey (and
+        other person_purgers') rows go in the same write transaction."""
+        if not self._orphaned(session, person_uid):
+            return False  # read-only: no write lock taken
+        with immediate(session, join=True):
+            # Again under the write lock: a device may have been registered in between.
+            if not self._orphaned(session, person_uid, fresh=True):
+                return False
+            person = session.get(Person, person_uid)
+            devices = session.exec(select(Device).where(Device.person_uid == person_uid)).all()
+            for purge in self.person_purgers:
+                purge(session, person_uid)
+            for d in devices:
+                session.delete(d)
+            session.delete(person)
+            session.commit()
+        publish_deferred(self.bus, session)
         audit(
             session,
             "person_removed",
@@ -271,6 +311,7 @@ class DeviceService:
         person_uid = device.person_uid
         mac = device.mac
         set_step("Delete device removed from OPNsense")
+        self._retire(session, mac)
         session.delete(device)
         session.flush()
         person_removed = self.remove_person_if_orphaned(session, person_uid, actor=actor) if person_uid else False
@@ -280,6 +321,7 @@ class DeviceService:
             person.home_changed_at = utcnow()
             session.add(person)
         session.commit()
+        publish_deferred(self.bus, session)
         audit(session, "device_removed", actor=actor, target=mac, detail={"person": person_uid, "reason": reason})
         # Existing consumers refresh their snapshot on device_revoked; deleted distinguishes removal.
         self.bus.publish(session, "device_revoked", payload)
@@ -301,8 +343,12 @@ class DeviceService:
             device.revoke_reason = "person blocked"
             device.online = False
             session.add(device)
+            self._retire(session, device.mac)
         session.add(person)
+        session.flush()  # the hooks join this transaction; the commit below is the only one
+        self._disqualify(session, person.contact_uid)
         session.commit()
+        publish_deferred(self.bus, session)
         audit(session, "person_revoked", actor=actor, target=person.contact_uid, detail={"devices": [d.mac for d in devices]})
         self.bus.publish(
             session,
@@ -324,7 +370,11 @@ class DeviceService:
             return None
         person.access_level = level.value
         session.add(person)
+        if previous.satisfies(AccessLevel.elevated) and not level.satisfies(AccessLevel.elevated):
+            session.flush()  # the hooks join this transaction; the commit below is the only one
+            self._disqualify(session, person.contact_uid)
         session.commit()
+        publish_deferred(self.bus, session)
         audit(
             session,
             "access_level_changed",
@@ -368,7 +418,9 @@ class DeviceService:
             person.home = False
             person.home_changed_at = utcnow()
             session.add(person)
+        self._retire(session, device.mac)
         session.commit()
+        publish_deferred(self.bus, session)
         audit(session, "device_blocked", actor=actor, target=device.mac)
         self.bus.publish(session, "device_revoked", device_payload(device, person))
         set_step("Enforce device block in OPNsense")

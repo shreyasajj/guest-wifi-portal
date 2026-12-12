@@ -1,0 +1,29 @@
+{% if not apps %}<div class="empty">No applications yet. Add one to get the Traefik configuration for it.</div>{% else %}
+<div class="table-wrap"><table class="stack">
+<thead><tr><th>Application</th><th>Host</th><th>Policy</th><th>Who</th><th>Sessions</th><th>Status</th><th></th></tr></thead>
+<tbody>
+{% for a in apps %}
+<tr>
+  <td data-label="Application"><b>{{ a.icon }} {{ a.name or a.app_id }}</b><br><small class="mono" style="color:var(--muted)">{{ a.app_id }}</small></td>
+  <td data-label="Host" class="mono">{{ a.hostname }}</td>
+  <td data-label="Policy"><span class="pill {{ 'ok' if a.policy == 'verified_elevated' else 'off' }}">{{ a.policy.replace('_', ' ') }}</span></td>
+  <td data-label="Who">{% if a.audience == 'selected' %}Selected people ({{ grants[a.app_id] }}){% else %}Everyone eligible{% endif %}</td>
+  <td data-label="Sessions">{{ live[a.app_id] }}</td>
+  <td data-label="Status">{% if a.enabled %}<span class="pill ok">Enabled</span>{% else %}<span class="pill bad">Disabled</span>{% endif %}</td>
+  <td data-label="">
+    <div class="chips" style="justify-content:flex-end">
+      <a class="chip primary" href="/admin/apps/{{ a.app_id }}">Edit and configure</a>
+      {% if a.enabled %}
+      <button class="chip soft" hx-post="/admin/apps/{{ a.app_id }}/enabled" hx-vals='{"enabled": "0"}' hx-target="#flash"
+        hx-confirm="Disable {{ a.name or a.app_id }}? Every session of it ends and nobody can use it until you enable it again.">Disable</button>
+      {% else %}
+      <button class="chip soft" hx-post="/admin/apps/{{ a.app_id }}/enabled" hx-vals='{"enabled": "1"}' hx-target="#flash">Enable</button>
+      {% endif %}
+      <button class="chip danger" hx-post="/admin/apps/{{ a.app_id }}/delete" hx-target="#flash"
+        hx-confirm="Delete {{ a.name or a.app_id }}? Its grants and sessions are deleted too. Remove its Traefik configuration as well.">Delete</button>
+    </div>
+  </td>
+</tr>
+{% endfor %}
+</tbody></table></div>
+{% endif %}
