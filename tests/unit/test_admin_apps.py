@@ -100,7 +100,7 @@ def test_create_application(admin, session):
         assert needle in page.text, needle
     done = create(admin)
     assert done.status_code == 200 and done.url.path == "/admin/apps/lock"
-    assert "Application added." in done.text and "https://lock.home.example" in done.text
+    assert "Application added." in done.text and 'Origin <b class="mono">https://lock.home.example</b>' in done.text
     app = session.get(ProtectedApp, "lock")
     assert app.name == "Front door" and app.return_prefixes == ["/", "/lovelace"] and app.session_absolute_seconds == 3600
     assert app.session_idle_seconds == 600 and app.policy == "verified_elevated" and app.icon == "🔒"

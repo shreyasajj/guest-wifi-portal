@@ -368,7 +368,7 @@ async def manage_page(request: Request, tx: str = "") -> Response:
         log.warning("passkey page failed: %s", type(exc).__name__)
         return _message(request, 503, "Not available", UNAVAILABLE)
     if tx_id and state.state == "approved":
-        return RedirectResponse(f"/auth/passkey?tx={quote(tx_id, safe='')}", status_code=303)
+        return RedirectResponse("/auth/passkey?tx=" + quote(tx_id, safe=""), status_code=303)
     return _page(request, "guest/passkeys.html", tx=tx_id, lost_access=LOST_ACCESS, **view)
 
 

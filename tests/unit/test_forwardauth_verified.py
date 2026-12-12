@@ -319,7 +319,7 @@ async def test_spoofed_client_address_cannot_use_a_session(world, app):
     token = world.cookie()
     other = Flow(app, ip="10.0.20.77")  # no neighbor entry
     r = other.verify(cookie=token)
-    assert r.status_code == 403 and "https://wifi.home.example/" in r.text
+    assert r.status_code == 403 and '<a href="https://wifi.home.example/">' in r.text
     other.close()
 
 

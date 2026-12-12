@@ -3,6 +3,8 @@ the Traefik configuration generator. The portal never writes Traefik configurati
 
 from __future__ import annotations
 
+from urllib.parse import quote
+
 from fastapi import APIRouter, Depends, Form, Request
 from fastapi.responses import RedirectResponse
 from sqlmodel import Session, col, select
@@ -180,7 +182,7 @@ async def edit(app_id: str, request: Request, admin: dict = Depends(require_admi
         )
         response.status_code = 400
         return response
-    return RedirectResponse(f"/admin/apps/{app_id}?saved=updated", status_code=303)
+    return RedirectResponse("/admin/apps/" + quote(app.app_id, safe="") + "?saved=updated", status_code=303)
 
 
 @router.post("/{app_id}/enabled", dependencies=[Depends(csrf_protect)])

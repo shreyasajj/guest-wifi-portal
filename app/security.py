@@ -94,7 +94,8 @@ def safe_admin_next(value: str | None) -> str:
     parts = clean_path(value)
     if parts is None or not all(p.startswith("/admin/") and not p.startswith(NEXT_REFUSED) for p in parts):
         return ""
-    return value
+    # The same string, put back on its fixed prefix: what leaves here always starts with "/admin/".
+    return "/admin/" + value[len("/admin/") :]
 
 
 def _bearer(request: Request) -> str:
