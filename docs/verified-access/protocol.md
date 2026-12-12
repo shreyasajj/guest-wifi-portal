@@ -34,7 +34,7 @@ The middleware address is `.../auth/verify?required_access=verified_elevated&app
 8. Device and person, exactly as for elevated access: unknown device is `403` with a link to the portal; registered but not elevated, blocked or revoked is `403`.
 9. If the application is for **selected** people, the person needs a grant, else `403`.
 10. The session cookie `__Host-gwa_session` (from the forwarded `Cookie` header) must name a session that is not revoked, belongs to this application and the application's current generation, belongs to this device's person and the person's current passkey generation, is within its absolute and idle lifetime, was signed in with a passkey that is still approved, and (if the application sets `reauth_seconds`) was authenticated recently enough.
-11. Valid: `200` with `X-Guest-Access: verified_elevated` and `X-Guest-Name`. The session's `last_seen_at` is written at most once a minute (or twice per idle lifetime if that is shorter); a failed write is logged and does not deny.
+11. Valid: `200`, with nothing about the person (no level, no name). The session's `last_seen_at` is written at most once a minute (or twice per idle lifetime if that is shorter); a failed write is logged and does not deny.
 12. No valid session: a page navigation (method GET and `Sec-Fetch-Mode: navigate`, or, when the browser forwarded no `Sec-Fetch-Mode`, an `Accept` that contains `text/html`) gets `302` to `https://<website>/_guest_auth/start?rt=<the original path>`. Anything else gets `401` with `Cache-Control: no-store`. **A request that changes something is never redirected and never replayed after sign-in.** The guest signs in, then repeats the action.
 
 `Accept` and the `Sec-Fetch-*` headers only choose between a redirect and a `401`, or deny; they never grant anything.
@@ -74,7 +74,7 @@ Key properties:
 | Traefik (a `TRUSTED_PROXIES` peer) | report the client address (`X-Forwarded-For`), and on `/auth/verify` the `X-Forwarded-Host`, `-Uri`, `-Method`, `-Proto` and the forwarded cookie and fetch headers | nothing else; the application id comes only from the middleware address |
 | the guest's browser | nothing | every header, cookie value and URL parameter is checked against the database; `Sec-Fetch-*` and `Accept` can only deny or choose redirect versus `401` |
 | the guest's device identity | a MAC found in OPNsense ARP/NDP for the source IP identifies a registered device | **MAC spoofing on the guest Wi-Fi is possible**; that is why verified websites also need the passkey session |
-| the application backend (Home Assistant, ...) | receives `X-Guest-Access`, `X-Guest-Name` and **the session cookie** | see below |
+| the application backend (Home Assistant, ...) | receives **the session cookie**; no name and no level | see below |
 
 ### What the backend sees
 
@@ -83,7 +83,7 @@ Traefik forwards the whole `Cookie` header to the backend; without a plugin it c
 - Don't log request headers or cookies in the backend, in Traefik, or in any proxy in between.
 - **The backend must be reachable only through Traefik.** If a guest can reach the backend directly (an extra published port, another proxy, the normal Home Assistant host name) the middleware is skipped entirely. See [opnsense.md](opnsense.md).
 
-`X-Guest-Access` and `X-Guest-Name` are hints for the backend, not credentials. They can be trusted only because the middleware lists them in `authResponseHeaders`: Traefik's documentation says headers listed there replace conflicting headers of the incoming request ([source](https://doc.traefik.io/traefik/reference/routing-configuration/http/middlewares/forwardauth/)), so a guest can't pre-set them. Keep both in the list, and don't read any other `X-Guest-*` header.
+The portal's answer carries no `X-Guest-Access` and no `X-Guest-Name`: the person's name and level never pass through Traefik (an app that needs them asks `/auth/lookup`). The middleware still lists both in `authResponseHeaders`: Traefik's documentation says headers listed there replace conflicting headers of the incoming request ([source](https://doc.traefik.io/traefik/reference/routing-configuration/http/middlewares/forwardauth/)), so a guest can't pre-set them and the backend receives neither. Keep both in the list, and don't read any `X-Guest-*` header as proof of anything.
 
 ## Lifecycle: what ends a session
 

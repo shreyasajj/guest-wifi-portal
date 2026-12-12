@@ -138,7 +138,7 @@ async def test_valid_session_allows(world, services, session, caplog):
     assert callback.status_code == 303
     r = world.verify()
     assert r.status_code == 200
-    assert r.headers["x-guest-access"] == "verified_elevated" and r.headers["x-guest-name"] == "Maya%20Chen"
+    assert "x-guest-access" not in r.headers and "x-guest-name" not in r.headers  # nothing about the person
     assert world.verify(method="POST", **{"Sec-Fetch-Site": "same-origin"}).status_code == 200
 
 
@@ -296,7 +296,7 @@ async def test_outside_guest_networks_is_refused_for_verified_but_passes_elevate
     lan = Flow(world.traefik.app, ip="192.168.1.10")
     assert lan.verify().status_code == 403
     r = lan.verify(host=OTHER_HOST, app_id="media", access="elevated")
-    assert r.status_code == 200 and r.headers["x-guest-access"] == "outside-untrusted-networks"
+    assert r.status_code == 200 and "x-guest-access" not in r.headers
     lan.close()
 
 
@@ -359,8 +359,7 @@ async def test_neighbor_and_database_failures_give_503(world, services, monkeypa
 async def test_elevated_application_adds_only_app_checks(world, services, session, app):
     services.protected.create_app(session, actor="a", app_id="media", hostname=OTHER_HOST, policy="elevated")
     r = world.verify(host=OTHER_HOST, app_id="media", access="elevated", cookie="")
-    assert r.status_code == 200 and r.headers["x-guest-access"] == "elevated"
-    assert r.headers["x-guest-name"] == "Maya%20Chen"
+    assert r.status_code == 200 and "x-guest-access" not in r.headers and "x-guest-name" not in r.headers
     services.protected.update_app(session, "media", actor="a", audience="selected")
     assert world.verify(host=OTHER_HOST, app_id="media", access="elevated").status_code == 403
     services.protected.add_grant(session, "media", "u1", actor="a")
@@ -378,7 +377,7 @@ async def test_standard_application_with_an_ownerless_device(world, services, se
     opn.add_arp("10.0.20.55", "aa:bb:cc:00:00:55")
     guest = Flow(app, ip="10.0.20.55")
     r = guest.verify(host=OTHER_HOST, app_id="media", access="standard")
-    assert r.status_code == 200 and r.headers["x-guest-access"] == "standard" and "x-guest-name" not in r.headers
+    assert r.status_code == 200 and "x-guest-access" not in r.headers and "x-guest-name" not in r.headers
     services.protected.update_app(session, "media", actor="a", audience="selected")
     assert guest.verify(host=OTHER_HOST, app_id="media", access="standard").status_code == 403
     unknown = Flow(app, ip="10.0.20.56")
@@ -437,9 +436,9 @@ async def test_any_unexpected_error_in_the_application_branch_gives_503(world, m
 
     world.sign_in()
 
-    def boom(name):
+    def boom(host):
         raise KeyError("unexpected")
 
-    monkeypatch.setattr(route, "name_header", boom)
+    monkeypatch.setattr(route, "hostname_of", boom)
     assert world.verify().status_code == 503
     assert "application check failed, denying: KeyError" in caplog.text

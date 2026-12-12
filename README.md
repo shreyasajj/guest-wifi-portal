@@ -67,6 +67,7 @@ The Home Assistant integration lives in its own repo, [ha-guest-wifi-portal](htt
 5. [Nextcloud app password](#nextcloud-app-password)
 6. [Reverse proxy and client identification](#reverse-proxy-and-client-identification)
 7. [Traefik ForwardAuth: standard and elevated access](#traefik-forwardauth-standard-and-elevated-access)
+   - [Guest lookup for trusted apps](#guest-lookup-for-trusted-apps-authlookup)
 8. [Passkeys and verified elevated access](#passkeys-and-verified-elevated-access)
 9. [Run the portal](#run-the-portal)
    - [GitHub, CI and automatic deploys](#github-ci-and-automatic-deploys)
@@ -346,7 +347,9 @@ Use two routers with a `Host()` rule each. Add an `ipAllowList` middleware (`192
 
 ## Traefik ForwardAuth: standard and elevated access
 
-The portal can also decide which of your **websites** a guest device may open. Only clients from the networks in `FORWARD_AUTH_UNTRUSTED_NETWORKS` (your guest VLAN) are checked; everyone else passes. Traefik asks `GET /auth/verify` before every request to a protected router; the portal finds the device from its IP (ARP for IPv4, NDP for IPv6, guest interfaces only) and answers `200` (let it through) or `403` (Traefik shows the portal's answer to the guest).
+The portal can also decide which of your **websites** a guest device may open. Only clients from the networks in `FORWARD_AUTH_UNTRUSTED_NETWORKS` (your guest VLAN) are checked; everyone else passes. Traefik asks `GET /auth/verify` before every request to a protected router; the portal finds the device from its IP (ARP for IPv4, NDP for IPv6, guest interfaces only) and answers `200` with the body `ok` (let it through) or `403` (Traefik shows the portal's answer to the guest).
+
+> **Breaking change:** `/auth/verify` no longer sends `X-Guest-Access` or `X-Guest-Name` on any answer. You may keep them in Traefik's `authResponseHeaders` (the generated configuration for protected applications does): Traefik then deletes any copy a client sends, and passes none on. If an app needs the guest's name or level, use [`/auth/lookup`](#guest-lookup-for-trusted-apps-authlookup) instead.
 
 ### Three kinds of access
 
@@ -384,11 +387,38 @@ The level, blocks and revocations are read from the database on **every** check,
 
 Limits: ForwardAuth runs once per HTTP request. A WebSocket, a stream or a long download that was already allowed keeps going until it closes; a phone app holding a long-lived connection may keep working until it reconnects. If that matters, restart the service or have it end sessions on its own. Changing someone's level doesn't touch OPNsense, so their firewall states and internet access are unaffected. Blocks are different: they also clear firewall states (see [Internet blocking](#internet-blocking-when-guests-have-internet-before-sign-in)).
 
-### The person's name (`X-Guest-Name`)
+### Guest lookup for trusted apps (`/auth/lookup`)
 
-A `200` for a registered device that has an owner also carries `X-Guest-Name`: the owner's display name (as it comes from your address book), whitespace collapsed, at most 100 characters, percent-encoded UTF-8 (`Zo%C3%AB%20Chen`). It is never sent on a `403`, a `400` or a `503`, for a device without an owner, or for clients outside `FORWARD_AUTH_UNTRUSTED_NETWORKS` (no device was looked up there). It is read from the database on every check like the level, so a revoked or blocked device stops getting it at once.
+Some apps on your network want to know who a guest is, for example a TV app that greets the guest by name. `GET /auth/lookup?ip=<address>` tells a trusted app the name and access level of the guest behind an address. It decides exactly as a standard `/auth/verify` check for that address does, and it grants nothing: the name is display text.
 
-The name is display text for a trusted caller (an app that asks `/auth/verify` the way Traefik does, from `TRUSTED_PROXIES`, to greet the guest by name). It grants nothing. Traefik passes it to a protected site only if you list it in the middleware's `authResponseHeaders`; leave it out unless that site should see who the visitor is. The device's own nickname and DHCP host name are not sent: the guest or the device chooses those.
+It is **off by default** (`404`). It turns on only when both settings are set:
+
+- `GUEST_LOOKUP_TOKENS`: comma list of bearer tokens, plain or `sha256:<hex>`. Make one the same way as for `API_TOKENS`: `python -m app.hashtoken` (see [API tokens](#api-tokens-keep-only-the-hash-in-env)), keep the `sha256:...` line in `.env` and give the app the token.
+- `GUEST_LOOKUP_NETWORKS`: comma list of networks the caller must connect from, for example the app's own address `192.168.1.50/32`. This is the TCP peer address; forwarding headers are never read. If the app reaches the portal through a reverse proxy, the portal sees the proxy's address, so have the app call the portal directly.
+
+The request is `GET /auth/lookup?ip=<address>` with `Authorization: Bearer <token>`. `ip` must be the only parameter, given once, as an IPv4 or IPv6 address. All answers are JSON with `Cache-Control: no-store`.
+
+| Answer | Meaning |
+|---|---|
+| `200 {"allowed": true, "access": "standard" or "elevated", "name": "Maya Chen"}` | A registered device with an owner |
+| `200 {"allowed": true, "access": "standard", "name": null}` | A registered device without an owner, or whose owner's name is blank |
+| `200 {"allowed": true, "access": "outside-untrusted-networks", "name": null}` | The address is outside `FORWARD_AUTH_UNTRUSTED_NETWORKS`; no device is looked up |
+| `200 {"allowed": false}` | An unknown, revoked or blocked device; no reason is given |
+| `400` | `ip` is missing, repeated, not an IPv4 or IPv6 address, or any other parameter is present |
+| `401` | The token is missing or wrong |
+| `403` | The caller is not in `GUEST_LOOKUP_NETWORKS` |
+| `404` | The endpoint is off |
+| `503` | The neighbour lookup or the database failed |
+
+The name is the owner's display name (as it comes from your address book), whitespace collapsed, at most 100 characters, as plain UTF-8 JSON text. It is never written to a log. The device's own nickname and DHCP host name are never sent: the guest or the device chooses those. The answer is read from the database on every call, so a revoked or blocked device stops being allowed at once.
+
+The token lists are separate. A lookup token gets `401` on `/api/*`, and tokens from `API_TOKENS` or `API_ACCESS_ADMIN_TOKENS` get `401` on `/auth/lookup`.
+
+```sh
+curl -H "Authorization: Bearer $LOOKUP_TOKEN" \
+  "http://192.168.1.20:8080/auth/lookup?ip=10.0.20.57"
+# {"allowed":true,"access":"standard","name":"Maya Chen"}
+```
 
 ### Traefik configuration
 
@@ -602,7 +632,7 @@ cp .env.example .env
 # fill in OPNsense, CardDAV, TRUSTED_PROXIES, ADMIN_ALLOWED_NETWORKS, API_TOKENS ...
 python3 -c "import secrets; print(secrets.token_urlsafe(48))"      # SECRET_KEY
 docker compose pull                                                # image built by GitHub Actions (see below)
-docker compose run --rm portal python -m app.hashtoken             # API_TOKENS: token for Home Assistant, sha256:... line for .env
+docker compose run --rm portal python -m app.hashtoken             # API_TOKENS or GUEST_LOOKUP_TOKENS: token for the app, sha256:... line for .env
 docker compose run --rm portal python -m app.hashpw                # paste the hash into ADMIN_PASSWORD_HASH in single quotes
 docker compose up -d
 docker compose logs -f
@@ -614,10 +644,10 @@ docker compose logs -f
 
 ```
 token (for the client): pV0c...           <- paste into Home Assistant, then forget it
-hash  (for .env):       sha256:9f2b...    <- API_TOKENS or API_ACCESS_ADMIN_TOKENS
+hash  (for .env):       sha256:9f2b...    <- API_TOKENS, API_ACCESS_ADMIN_TOKENS or GUEST_LOOKUP_TOKENS
 ```
 
-`API_TOKENS` and `API_ACCESS_ADMIN_TOKENS` are comma lists; each entry is either a `sha256:<hex>` hash or a plain token, and both kinds can be mixed. With a hash, someone who reads `.env` can't call the API: the hash itself is not accepted as a token. The tokens are hashed, not encrypted, because the portal only has to check them and never needs them back; encryption would need a key stored next to the file. Plain SHA-256 is safe here because the token is long and random (the command refuses anything under 32 characters); it would not be for a password, which is why `ADMIN_PASSWORD_HASH` uses argon2. Home Assistant keeps its own copy of the token in its configuration storage.
+`API_TOKENS`, `API_ACCESS_ADMIN_TOKENS` and `GUEST_LOOKUP_TOKENS` are comma lists; each entry is either a `sha256:<hex>` hash or a plain token, and both kinds can be mixed. With a hash, someone who reads `.env` can't call the API or the lookup: the hash itself is not accepted as a token. The tokens are hashed, not encrypted, because the portal only has to check them and never needs them back; encryption would need a key stored next to the file. Plain SHA-256 is safe here because the token is long and random (the command refuses anything under 32 characters); it would not be for a password, which is why `ADMIN_PASSWORD_HASH` uses argon2. Home Assistant keeps its own copy of the token in its configuration storage.
 
 ### Logs
 

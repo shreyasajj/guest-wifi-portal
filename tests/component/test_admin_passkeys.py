@@ -405,7 +405,7 @@ async def test_the_generated_configuration_is_valid_and_matches_what_the_portal_
     flow.sign_in()
     cookie = {"Cookie": f"{flow.cookie_name}={flow.cookie()}"}
     ok = flow.traefik.get(path_and_query, headers=headers | cookie, follow_redirects=False)
-    assert ok.status_code == 200 and ok.headers["x-guest-access"] == "verified_elevated" and ok.headers["x-guest-name"]
+    assert ok.status_code == 200 and "x-guest-access" not in ok.headers and "x-guest-name" not in ok.headers
     # The callback host/path the generator routes to the portal is exactly what the portal serves.
     assert flow.start().status_code == 302
     # A middleware address that downgrades the policy is refused by the portal.

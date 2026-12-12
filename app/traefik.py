@@ -23,6 +23,8 @@ from .protected import CALLBACK_PREFIX, HOSTNAME, SLUG, hostname_of
 # The callback router must win over the application's own router whatever the application's rule length.
 GUEST_AUTH_PRIORITY = 10000
 AUTH_REQUEST_HEADERS = ["Cookie", "Accept", "User-Agent", "Sec-Fetch-Mode", "Sec-Fetch-Dest", "Sec-Fetch-Site"]
+# The portal sends neither header. Listing them makes Traefik delete any copy a client sends, so a backend
+# never sees a forged one.
 AUTH_RESPONSE_HEADERS = ["X-Guest-Access", "X-Guest-Name"]
 
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.@-]{0,62}")

@@ -190,7 +190,7 @@ Fix: keep `_passkey_notified` in a `homeassistant.helpers.storage.Store`, or aft
   output enforces the design: callback router `Host(app) && PathPrefix(/_guest_auth/)` at priority 10000
   with no auth middleware (only the allowlist); app chain in the order allowlist, Authelia, portal check;
   `trustForwardHeader: false`; `Sec-Fetch-Site` in `authRequestHeaders`; `X-Guest-Access`/`X-Guest-Name`
-  in `authResponseHeaders` (Traefik deletes any client-sent copy); the address carries the application's own
+  in `authResponseHeaders` (Traefik deletes any client-sent copy; the portal sends neither); the address carries the application's own
   policy and id. Standard and elevated applications get the same check as the portal enforces, with the
   documented "outside the guest networks passes" warning.
 - **API**: no `/api` route approves, denies, revokes, resets or renames a passkey, or creates or changes an

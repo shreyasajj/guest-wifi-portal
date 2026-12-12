@@ -11,9 +11,10 @@ from fastapi.testclient import TestClient
 from sqlmodel import select
 
 from app.models import ApprovalRequest, AuditLog, Device, Event, Person
+from app.security import hash_token
 from app.workers import WorkerRunner, run_reconcile
 
-from ..conftest import GUEST_IP, GUEST_MAC, csrf
+from ..conftest import GUEST_IP, GUEST_MAC, PROXY_IP, csrf
 from ..unit.test_flow import login
 
 SECOND_IP, SECOND_MAC = "10.0.20.61", "aa:bb:cc:00:00:61"
@@ -177,3 +178,48 @@ async def test_hand_edits_in_opnsense_flow_into_the_dashboard(guest, ha, admin_c
     assert ha.get("/api/people").json()[0]["tracked_device_mac"] is None
     assert shows_sign_in(guest)
     assert {"unidentified_found", "device_adopted", "device_removed"} <= audit_actions(session)
+
+
+async def test_trusted_app_looks_up_a_guest_through_sign_in_level_changes_and_revoke(
+    app, guest, ha, admin_client, dav, opn, services
+):
+    tv_token, tv_ip = "tv-lookup-0hLpQfGiUoXyZ1x8V2bN7cR4tW9z", "192.168.1.30"
+    services.settings.guest_lookup_tokens = hash_token(tv_token)
+    services.settings.guest_lookup_networks = tv_ip + "/32"
+    services.settings.forward_auth_untrusted_networks = "10.0.20.0/24"
+    services.neighbors.ttl = 0
+    dav.add("u1", "Maya Chen", ["+14155550142"], "1991-04-12")
+
+    with (
+        TestClient(app, client=(tv_ip, 7), headers={"Authorization": f"Bearer {tv_token}"}) as tv,
+        TestClient(app, client=(PROXY_IP, 8)) as traefik,
+    ):
+
+        def lookup():
+            r = tv.get("/auth/lookup", params={"ip": GUEST_IP})
+            assert r.status_code == 200 and r.headers["cache-control"] == "no-store"
+            return r.json()
+
+        def verify(level):
+            r = traefik.get(f"/auth/verify?required_access={level}", headers={"X-Forwarded-For": GUEST_IP})
+            assert "x-guest-name" not in r.headers and "x-guest-access" not in r.headers
+            return r.status_code
+
+        assert lookup() == {"allowed": False}  # on the Wi-Fi, not signed in yet
+        login(guest)
+        assert "All set!" in register_device(guest).text
+        assert lookup() == {"allowed": True, "access": "standard", "name": "Maya Chen"}
+        assert (verify("standard"), verify("elevated")) == (200, 403)  # the same decision, without the name
+
+        token = admin_client.get("/admin").text.split('"X-CSRF-Token": "')[1].split('"')[0]
+        r = admin_client.post("/admin/people/u1/access", data={"access_level": "elevated"}, headers={"X-CSRF-Token": token})
+        assert "now has elevated access" in r.text
+        assert lookup() == {"allowed": True, "access": "elevated", "name": "Maya Chen"}
+        assert (verify("standard"), verify("elevated")) == (200, 200)
+
+        # Revoked in the dashboard: the very next lookup says no, and gives no reason.
+        device_id = ha.get("/api/devices").json()[0]["device_id"]
+        assert 'class="flash ok"' in admin_post(admin_client, f"/admin/devices/{device_id}/revoke").text
+        opn.add_arp(GUEST_IP, GUEST_MAC)  # still on the Wi-Fi
+        assert lookup() == {"allowed": False}
+        assert verify("standard") == 403

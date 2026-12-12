@@ -107,7 +107,8 @@ HASH_PREFIX = "sha256:"
 
 
 def hash_token(token: str) -> str:
-    """The `sha256:<hex>` form of a token, for API_TOKENS and API_ACCESS_ADMIN_TOKENS (python -m app.hashtoken)."""
+    """The `sha256:<hex>` form of a token, for API_TOKENS, API_ACCESS_ADMIN_TOKENS and GUEST_LOOKUP_TOKENS
+    (python -m app.hashtoken)."""
     return HASH_PREFIX + hashlib.sha256(token.encode()).hexdigest()
 
 
@@ -147,3 +148,17 @@ def require_access_admin_token(request: Request) -> str:
     if token_is_access_admin(request):
         return "api_access_admin"
     raise HTTPException(status_code=403, detail="this token may not change access levels")
+
+
+def require_lookup_caller(request: Request) -> None:
+    """/auth/lookup callers: off (404) unless GUEST_LOOKUP_TOKENS and GUEST_LOOKUP_NETWORKS are both set,
+    then the TCP peer must be in those networks (403) and send one of those tokens (401). Forwarding
+    headers are never read: a guest reaching this through the reverse proxy is the proxy's address."""
+    st = request.app.state.services.settings
+    tokens, networks = st.guest_lookup_token_list, st.guest_lookup_network_list
+    if not tokens or not networks:
+        raise HTTPException(status_code=404)
+    if not _in_any(request.client.host if request.client else "", networks):
+        raise HTTPException(status_code=403)
+    if not _token_in(_bearer(request), tokens):
+        raise HTTPException(status_code=401, detail="invalid token", headers={"WWW-Authenticate": "Bearer"})

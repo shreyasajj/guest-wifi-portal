@@ -111,6 +111,12 @@ class Settings(BaseSettings):
     # Log every refused check at WARNING (client IP, MAC, level asked for, reason, site). false = quiet.
     forward_auth_log_denials: bool = True
 
+    # --- guest lookup (/auth/lookup) ---
+    # A guest's name and access level for trusted apps. Off (404) unless both are set. Comma lists:
+    # tokens as for API_TOKENS (plain or sha256:<hex>), and the networks callers must connect from.
+    guest_lookup_tokens: str = ""
+    guest_lookup_networks: str = ""
+
     # --- approvals ---
     approval_ttl_seconds: int = 600
     approval_cooldown_seconds: int = 20
@@ -181,6 +187,14 @@ class Settings(BaseSettings):
     @property
     def forward_auth_untrusted(self):
         return _networks(self.forward_auth_untrusted_networks)
+
+    @property
+    def guest_lookup_token_list(self) -> list[str]:
+        return _split(self.guest_lookup_tokens)
+
+    @property
+    def guest_lookup_network_list(self):
+        return _networks(self.guest_lookup_networks)
 
     @property
     def oidc_group_list(self) -> list[str]:

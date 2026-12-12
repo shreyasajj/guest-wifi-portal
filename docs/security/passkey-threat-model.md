@@ -447,7 +447,8 @@ any Traefik major upgrade.
 **Attack.** Send `X-Guest-Access: verified_elevated` or `X-Guest-Name` to the application backend.
 
 **Controls.** For every header listed in `authResponseHeaders`, Traefik deletes the client's copy before
-forwarding, then copies the auth server's value. HA Guest does not read these headers anyway.
+forwarding, then copies the auth server's value. The portal sends neither header, so the backend receives
+none. HA Guest does not read these headers anyway.
 
 **Residual.** An application that does trust them must only be reachable through a router that has the
 middleware (see 5.26).

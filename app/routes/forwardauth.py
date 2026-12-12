@@ -1,31 +1,31 @@
-"""`/auth/verify`: the Traefik ForwardAuth endpoint (standard and elevated guest access).
+"""`/auth/verify`: the Traefik ForwardAuth endpoint (standard and elevated guest access), and
+`/auth/lookup`: the same standard check for trusted apps, with the person's name and level.
 
 The required level comes only from the query string of the address configured in the Traefik
 middleware (`?required_access=standard|elevated`). Traefik builds the auth request from that address
 as-is; the original request's path and query only reach us in X-Forwarded-Uri, which is ignored, as are
 cookies, the session and every other client header except a trusted X-Forwarded-For.
 
-An allowed device that has an owner also gets `X-Guest-Name`: the owner's display name, percent-encoded
-UTF-8, so a trusted caller (Traefik with `authResponseHeaders`, or an app asking the way Traefik does)
-can greet the person without asking for a name. It is display text and grants nothing; it is never sent
-on a denial or to clients outside the untrusted networks (no device was identified there).
+The answer is allow (`200 ok`) or deny and says nothing about the person: no level, no name.
+Trusted apps that need those ask `/auth/lookup` with a token from GUEST_LOOKUP_TOKENS, from an address in
+GUEST_LOOKUP_NETWORKS. The name is never written to a log.
 """
 
 from __future__ import annotations
 
 import html
 import logging
-from urllib.parse import quote
+from urllib.parse import parse_qsl, quote
 
-from fastapi import APIRouter, Request
-from fastapi.responses import HTMLResponse, PlainTextResponse, Response
+from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, Response
 from sqlmodel import select
 
 from ..db import session_scope
 from ..forwardauth import AuthQuery, InvalidRequiredAccess, decide, parse_forward_auth, parse_ip
-from ..models import AppAudience, AppPolicy, Device
+from ..models import AccessLevel, AppAudience, Device
 from ..protected import hostname_of
-from ..security import _in_any, resolve_client_ip
+from ..security import _in_any, require_lookup_caller, resolve_client_ip
 
 log = logging.getLogger(__name__)
 
@@ -39,14 +39,14 @@ NOT_REGISTERED = "This service is only available to registered devices on the gu
 UNAVAILABLE = "Access could not be checked right now. Try again in a moment."
 METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
 HEADERS = {"Cache-Control": "no-store"}
-NAME_LIMIT = 100  # characters of the display name sent in X-Guest-Name
+BAD_LOOKUP_IP = "ip must be the only parameter, given once, as an IPv4 or IPv6 address"
+NAME_LIMIT = 100  # characters of an owner's display name given out
 
 
-def name_header(name: str | None) -> dict[str, str]:
-    """`X-Guest-Name` for an owner's display name: whitespace collapsed, at most NAME_LIMIT characters,
-    percent-encoded UTF-8 (only ASCII letters, digits, `-._~` and `%XX`). Nothing for an empty name."""
-    name = " ".join((name or "").split())[:NAME_LIMIT].strip()
-    return {"X-Guest-Name": quote(name, safe="")} if name else {}
+def clean_name(name: str | None) -> str | None:
+    """An owner's display name for display: whitespace collapsed, at most NAME_LIMIT characters,
+    stripped. None for a missing or blank name."""
+    return " ".join((name or "").split())[:NAME_LIMIT].strip() or None
 
 
 def needs_device(ip: str, untrusted) -> bool:
@@ -105,7 +105,7 @@ async def verify(request: Request) -> Response:
         return await verify_app(request, query, ip)
     required = query.level
     if not needs_device(ip, st.forward_auth_untrusted):
-        return PlainTextResponse("ok", headers={**HEADERS, "X-Guest-Access": "outside-untrusted-networks"})
+        return PlainTextResponse("ok", headers=HEADERS)
 
     try:
         mac = await svc.neighbors.mac_for(ip)
@@ -120,8 +120,7 @@ async def verify(request: Request) -> Response:
         return _deny(503, UNAVAILABLE)
 
     if decision.allowed:
-        headers = {**HEADERS, "X-Guest-Access": decision.level.value, **name_header(decision.name)}
-        return PlainTextResponse("ok", headers=headers)
+        return PlainTextResponse("ok", headers=HEADERS)
     _log_denial(request, required.value, ip, mac, decision.reason)
     if decision.registered:
         # Signing in again would not help, so no link to the portal.
@@ -223,7 +222,7 @@ async def _verify_app(request: Request, query: AuthQuery, ip: str) -> Response:
             _log_denial(request, query.access, ip, None, "outside_app_networks")
             return _deny(403, NOT_REGISTERED)
         if not needs_device(ip, st.forward_auth_untrusted):
-            return PlainTextResponse("ok", headers={**HEADERS, "X-Guest-Access": "outside-untrusted-networks"})
+            return PlainTextResponse("ok", headers=HEADERS)
 
     try:
         mac = await svc.neighbors.mac_for(ip)
@@ -256,16 +255,14 @@ async def _verify_app(request: Request, query: AuthQuery, ip: str) -> Response:
         _log_denial(request, query.access, ip, mac, "not_in_audience")
         return _deny(403, NO_PERMISSION)
     if not verified:
-        headers = {**HEADERS, "X-Guest-Access": decision.level.value, **name_header(decision.name)}
-        return PlainTextResponse("ok", headers=headers)
+        return PlainTextResponse("ok", headers=HEADERS)
     if check.ok:
         try:
             with session_scope() as session:
                 svc.protected.touch(session, app, check.row)
         except Exception as exc:  # noqa: BLE001 - a failed bookkeeping write never denies an allowed request
             log.warning("forward auth: could not record session use: %s", type(exc).__name__)
-        headers = {**HEADERS, "X-Guest-Access": AppPolicy.verified_elevated.value, **name_header(decision.name)}
-        return PlainTextResponse("ok", headers=headers)
+        return PlainTextResponse("ok", headers=HEADERS)
     if check.row is not None:
         _log_denial(request, query.access, ip, mac, f"session_{check.reason}")
     if is_navigation(request):
@@ -273,3 +270,51 @@ async def _verify_app(request: Request, query: AuthQuery, ip: str) -> Response:
         location = f"https://{app.hostname}/_guest_auth/start?rt={quote(target, safe='')}"
         return Response(status_code=302, headers={**HEADERS, "Location": location})
     return PlainTextResponse(SIGN_IN_REQUIRED, status_code=401, headers=HEADERS)
+
+
+# ------------------------------------------------------------ guest lookup
+def _lookup_ip(query: str) -> str:
+    """The `ip` of a lookup: the only parameter, exactly once, an IPv4 or IPv6 address, read as `parse_ip`
+    reads it for verify (zone dropped, IPv4-mapped IPv6 as IPv4)."""
+    try:
+        pairs = parse_qsl(query, keep_blank_values=True, strict_parsing=True)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=BAD_LOOKUP_IP) from exc
+    address = parse_ip(pairs[0][1]) if len(pairs) == 1 and pairs[0][0] == "ip" else None
+    if address is None:
+        raise HTTPException(status_code=400, detail=BAD_LOOKUP_IP)
+    return str(address)
+
+
+def _answer(body: dict, status: int = 200, headers: dict | None = None) -> JSONResponse:
+    return JSONResponse(body, status_code=status, headers={**HEADERS, **(headers or {})})
+
+
+@router.get("/auth/lookup", include_in_schema=False)
+async def lookup(request: Request) -> Response:
+    """Decides exactly as a standard /auth/verify check for `ip` does, and says who it is. Forwarding
+    headers are never read: the caller names the address, and its token makes that trustworthy."""
+    try:
+        require_lookup_caller(request)
+        ip = _lookup_ip(request.url.query)
+    except HTTPException as exc:
+        return _answer({"detail": exc.detail}, exc.status_code, exc.headers)
+
+    svc = request.app.state.services
+    if not needs_device(ip, svc.settings.forward_auth_untrusted):
+        return _answer({"allowed": True, "access": "outside-untrusted-networks", "name": None})
+    try:
+        mac = await svc.neighbors.mac_for(ip)
+    except Exception as exc:  # noqa: BLE001 - any lookup failure is "unavailable"
+        log.warning("guest lookup: neighbor lookup failed: %s", type(exc).__name__)
+        return _answer({"detail": "unavailable"}, 503)
+    try:
+        with session_scope() as session:
+            decision = decide(session, mac, AccessLevel.standard)
+    except Exception as exc:  # noqa: BLE001 - a database failure is "unavailable"
+        log.warning("guest lookup: database check failed: %s", type(exc).__name__)
+        return _answer({"detail": "unavailable"}, 503)
+
+    if not decision.allowed:
+        return _answer({"allowed": False})  # no reason given
+    return _answer({"allowed": True, "access": decision.level.value, "name": clean_name(decision.name)})

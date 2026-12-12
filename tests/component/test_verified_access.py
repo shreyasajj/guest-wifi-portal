@@ -122,7 +122,7 @@ async def test_guest_from_wifi_sign_in_to_a_verified_application(app, portal, ad
     callback = flow.get(verified.json()["redirect"])
     assert callback.status_code == 303 and callback.headers["location"] == f"https://{APP_HOST}/lovelace/door"
     ok = flow.verify(uri="/lovelace/door")
-    assert ok.status_code == 200 and ok.headers["x-guest-access"] == "verified_elevated"
+    assert ok.status_code == 200 and "x-guest-access" not in ok.headers and "x-guest-name" not in ok.headers
     assert (
         flow.verify(uri="/api/states", method="POST", **{"Sec-Fetch-Mode": "cors", "Sec-Fetch-Site": "same-origin"}).status_code
         == 200

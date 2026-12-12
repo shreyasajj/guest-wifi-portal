@@ -238,8 +238,8 @@ GET app/x  ───────────────▶ forwardAuth ──�
    `sha256(token)` exists and: `app_id` matches, `app_generation == app.generation`, `person_uid` is the
    device's person, `generation == identity.generation`, not revoked, `now < expires_at`,
    `now - last_seen_at < idle`, the credential is still `approved`, and (`reauth_seconds == 0` or
-   `now - authenticated_at < reauth_seconds`). Valid -> 200, `X-Guest-Access: verified_elevated`,
-   `X-Guest-Name`; `last_seen_at` is written at most once a minute.
+   `now - authenticated_at < reauth_seconds`). Valid -> 200, with no level and no name in the
+   answer (changed after this design: see `/auth/lookup`); `last_seen_at` is written at most once a minute.
 8. Otherwise: a navigation (`X-Forwarded-Method` GET and (`Sec-Fetch-Mode: navigate` or, when no
    `Sec-Fetch-Mode` was forwarded, `Accept` containing `text/html`)) -> 302 to
    `https://<app.hostname>/_guest_auth/start?rt=<X-Forwarded-Uri>`; anything else -> 401 with
@@ -363,7 +363,8 @@ Generated per application (placeholders in `<angle brackets>`):
   `[<ip allowlist>, <authelia if used>, <app>-verified-auth]`, service = the application;
 - middleware `<app>-verified-auth`: `forwardAuth` with the address above, `trustForwardHeader: false`,
   `authRequestHeaders: [Cookie, Accept, User-Agent, Sec-Fetch-Mode, Sec-Fetch-Dest]`,
-  `authResponseHeaders: [X-Guest-Access, X-Guest-Name]`.
+  `authResponseHeaders: [X-Guest-Access, X-Guest-Name]` (the portal sends neither; listed so Traefik deletes
+  a client-sent copy).
 
 The portal's 302 reaches the browser because Traefik returns the auth server's non-2xx response as it
 is. `/_guest_auth/*` must not sit behind Authelia or the verified middleware (it would loop); it may
