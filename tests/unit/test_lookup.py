@@ -23,7 +23,7 @@ from ..conftest import ADMIN_IP, GUEST_IP, GUEST_MAC, PROXY_IP, TOKEN
 from .test_blocking import MAYA, register
 from .test_forwardauth import GUEST_V6, OTHER_IP, OTHER_MAC, set_level
 
-LOOKUP_TOKEN = "lookup-k3Jq0m5uYd1x8V2bN7cR4tW9zA6sE0h"
+LOOKUP_TOKEN = "lookup-token-for-tests"
 TV_IP = "192.168.1.30"
 
 
