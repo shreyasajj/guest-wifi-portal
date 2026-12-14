@@ -143,6 +143,7 @@ class Settings(BaseSettings):
     unifi_api_key: SecretStr = SecretStr("")
     unifi_site_id: UUID | None = None  # discover automatically when the controller has one site
     unifi_guest_networks: str = ""
+    unifi_verify_tls: bool = True
     unifi_ca_file: str = ""
 
     reconcile_seconds: int = 60

@@ -804,7 +804,11 @@ device. Another client that acquires its old IP cannot mark it home.
    The example uses the standalone application URL. A UniFi OS deployment may use
    `/proxy/network/integration/v1` instead. Use the base shown by your controller.
    With a private CA, mount its PEM bundle into the portal container and set
-   `UNIFI_CA_FILE` to that container path. TLS verification stays enabled.
+   `UNIFI_CA_FILE` to that container path. Certificate verification is enabled by
+   default. To accept a self-signed certificate without a CA bundle, set
+   `UNIFI_VERIFY_TLS=false`. This skips certificate and hostname verification for
+   UniFi and ignores `UNIFI_CA_FILE`. Use it only on a trusted local network because
+   the portal cannot authenticate the controller before sending the API key.
 3. Recreate the portal with `docker compose up -d --force-recreate portal`.
    Test by turning a registered guest phone’s Wi-Fi off, then on again, and watch its
    online status in the portal.

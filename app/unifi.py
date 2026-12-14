@@ -44,7 +44,17 @@ class _Page[T](BaseModel):
 
 
 class UniFiPresenceClient:
-    def __init__(self, api_url: str, api_key: str, site_id: UUID | None, networks: str, *, ca_file: str = "", transport=None):
+    def __init__(
+        self,
+        api_url: str,
+        api_key: str,
+        site_id: UUID | None,
+        networks: str,
+        *,
+        verify_tls: bool = True,
+        ca_file: str = "",
+        transport=None,
+    ):
         url = httpx.URL(api_url.strip().rstrip("/"))
         if url.scheme != "https" or not url.host or url.userinfo or url.query or url.fragment:
             raise ValueError("UNIFI_API_URL must be the HTTPS Integration API base URL without credentials, query or fragment")
@@ -56,7 +66,7 @@ class UniFiPresenceClient:
         self._site_id = site_id
         self._http = httpx.AsyncClient(
             headers={"Accept": "application/json", "X-API-Key": api_key},
-            verify=ssl.create_default_context(cafile=ca_file) if ca_file else True,
+            verify=ssl.create_default_context(cafile=ca_file) if verify_tls and ca_file else verify_tls,
             timeout=10.0,
             trust_env=False,
             transport=transport,
