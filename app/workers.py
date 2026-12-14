@@ -307,6 +307,18 @@ class WorkerRunner:
 
     async def presence_tick(self) -> None:
         st = self.s.settings
+        if self.s.unifi is not None:
+            set_step("Fetch connected guest devices from UniFi")
+            clients = await self.s.unifi.connected_clients()
+            seen = {mac: Sighting(ip, "unifi") for mac, ip in clients.items()}
+        else:
+            seen = await self._opnsense_sightings()
+        set_step("Update device and person presence")
+        with session_scope() as session:
+            apply_presence(session, self.s.bus, seen, now=utcnow(), grace_seconds=st.away_grace_seconds)
+
+    async def _opnsense_sightings(self) -> dict[str, Sighting]:
+        st = self.s.settings
         ifaces = st.guest_interface_list or None
         set_step("Fetch guest ARP table for presence")
         arp = await self.s.opn.get_arp(ifaces)
@@ -317,15 +329,13 @@ class WorkerRunner:
                 leases = await self.s.opn.get_leases(st.dhcp_backend, ifaces)
             except Exception as exc:  # noqa: BLE001 - leases are a secondary signal
                 record_failure(exc)
-        set_step("Update device and person presence")
         import time
 
         seen = collect_sightings(
             arp, leases, now_epoch=time.time(), recent_seconds=st.dhcp_recent_seconds, previous_lease_ends=self._lease_ends
         )
         self._lease_ends = {l.mac: l.ends for l in leases}
-        with session_scope() as session:
-            apply_presence(session, self.s.bus, seen, now=utcnow(), grace_seconds=st.away_grace_seconds)
+        return seen
 
     async def expiry_tick(self) -> None:
         set_step("Expire pending approval requests")

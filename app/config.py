@@ -6,7 +6,9 @@ import ipaddress
 from functools import lru_cache
 from typing import Literal
 from urllib.parse import urlsplit
+from uuid import UUID
 
+from pydantic import SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -136,6 +138,13 @@ class Settings(BaseSettings):
     workers_enabled: bool = True
     presence_poll_seconds: int = 30
     away_grace_seconds: int = 300
+    unifi_presence_enabled: bool = False
+    unifi_api_url: str = ""
+    unifi_api_key: SecretStr = SecretStr("")
+    unifi_site_id: UUID | None = None
+    unifi_guest_networks: str = ""
+    unifi_ca_file: str = ""
+
     reconcile_seconds: int = 60
     # What the reconciler does with an authorized device whose MAC is gone from OPNsense:
     # revoke = delete the device and clean up its person; readd = restore its network access.
@@ -163,6 +172,11 @@ class Settings(BaseSettings):
     app_session_absolute_seconds: int = 28800
     app_session_idle_seconds: int = 1800
     admin_sensitive_reauth_seconds: int = 900
+
+    @field_validator("unifi_site_id", mode="before")
+    @classmethod
+    def empty_unifi_site_id(cls, value):
+        return None if value == "" else value
 
     @property
     def trusted_proxy_networks(self):

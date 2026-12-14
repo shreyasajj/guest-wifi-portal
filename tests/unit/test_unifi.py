@@ -1,0 +1,178 @@
+from datetime import timedelta
+from uuid import UUID
+
+import httpx
+import pytest
+from pydantic import SecretStr
+from sqlmodel import select
+
+from app.models import Device, Event, Person, utcnow
+from app.services import build_services
+from app.unifi import UniFiError, UniFiPresenceClient
+from app.workers import WorkerRunner
+
+from ..conftest import GUEST_IP, GUEST_MAC
+
+BASE = "https://unifi.test:8443/integration/v1"
+SITE = UUID("2e35e4d7-d1ff-48a2-828d-3bc251832d0f")
+
+
+def page(data, offset=0, total=0):
+    return httpx.Response(200, json={"offset": offset, "count": len(data), "totalCount": total, "data": data})
+
+
+def client(handler, **options):
+    return UniFiPresenceClient(BASE, "test-key", SITE, "10.0.20.0/24", transport=httpx.MockTransport(handler), **options)
+
+
+async def test_connected_clients_pagination_and_guest_subnets():
+    def handle(request):
+        assert request.url.path == f"/integration/v1/sites/{SITE}/clients"
+        assert request.headers["X-API-Key"] == "test-key"
+        assert request.url.params["limit"] == "200"
+        if request.url.params["offset"] == "0":
+            return page([{"macAddress": GUEST_MAC.upper(), "ipAddress": GUEST_IP}, {"ipAddress": "10.0.20.44"}], total=4)
+        assert request.url.params["offset"] == "2"
+        return page(
+            [{"macAddress": "aa:bb:cc:00:00:02", "ipAddress": "192.168.1.5"}, {"macAddress": "aa:bb:cc:00:00:03"}],
+            offset=2,
+            total=4,
+        )
+
+    api = client(handle)
+    try:
+        assert await api.connected_clients() == {GUEST_MAC: GUEST_IP}
+    finally:
+        await api.aclose()
+
+
+@pytest.mark.parametrize("url", ["http://unifi.test", "https://", "https://u:p@unifi.test", BASE + "?x=1", BASE + "#x"])
+def test_invalid_api_url(url):
+    with pytest.raises(ValueError, match="UNIFI_API_URL"):
+        UniFiPresenceClient(url, "test-key", SITE, "10.0.20.0/24")
+
+
+@pytest.mark.parametrize("key, site, networks", [("", SITE, "10.0.20.0/24"), ("key", None, "10.0.20.0/24"), ("key", SITE, "")])
+def test_requires_key_site_and_guest_networks(key, site, networks):
+    with pytest.raises(ValueError, match="UNIFI_API_KEY"):
+        UniFiPresenceClient(BASE, key, site, networks)
+
+
+@pytest.mark.parametrize(
+    "response, error",
+    [
+        (httpx.Response(401), "HTTP 401"),
+        (httpx.Response(302, headers={"Location": "https://other.test"}), "HTTP 302"),
+        (httpx.Response(200, json={"data": []}), "Could not read"),
+        (page([], offset=2), "inconsistent"),
+        (httpx.Response(200, json={"offset": 0, "count": 1, "totalCount": 1, "data": []}), "inconsistent"),
+        (page([{}], total=0), "inconsistent"),
+        (page([], total=1), "did not finish"),
+        (page([{"macAddress": GUEST_MAC, "ipAddress": "invalid"}], total=1), "invalid address"),
+    ],
+)
+async def test_incomplete_result_does_not_look_like_an_empty_site(response, error):
+    api = client(lambda _: response)
+    try:
+        with pytest.raises(UniFiError, match=error):
+            await api.connected_clients()
+    finally:
+        await api.aclose()
+
+
+async def test_transport_failure_and_custom_ca(monkeypatch):
+    import ssl
+
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+
+    def ca_context(*, cafile):
+        assert cafile == "/var/certs/unifi.pem"
+        return context
+
+    def fail(request):
+        raise httpx.ConnectError("controller unreachable", request=request)
+
+    monkeypatch.setattr(ssl, "create_default_context", ca_context)
+    api = client(fail, ca_file="/var/certs/unifi.pem")
+    try:
+        with pytest.raises(UniFiError, match="Could not read"):
+            await api.connected_clients()
+    finally:
+        await api.aclose()
+
+
+def test_blank_site_id_from_env(settings, monkeypatch):
+    monkeypatch.setenv("UNIFI_SITE_ID", "")
+    assert type(settings)(_env_file=None).unifi_site_id is None
+    monkeypatch.setenv("UNIFI_SITE_ID", str(SITE))
+    assert type(settings)(_env_file=None).unifi_site_id == SITE
+
+
+async def test_presence_handles_reconnect_grace_and_address_reuse(settings, session, monkeypatch):
+    settings.unifi_presence_enabled = True
+    settings.unifi_api_url = BASE
+    settings.unifi_api_key = SecretStr("test-key")
+    settings.unifi_site_id = SITE
+    settings.unifi_guest_networks = "10.0.20.0/24"
+    settings.away_grace_seconds = 60
+    now = utcnow()
+    rows = [{"macAddress": GUEST_MAC, "ipAddress": GUEST_IP}]
+    failing = False
+
+    def handle(_request):
+        return httpx.Response(503) if failing else page(rows, total=len(rows))
+
+    services = build_services(settings, unifi_transport=httpx.MockTransport(handle))
+    runner = WorkerRunner(services)
+    monkeypatch.setattr("app.workers.utcnow", lambda: now)
+    session.add(Person(contact_uid="person", display_name="Guest"))
+    session.flush()
+    session.add(Device(mac=GUEST_MAC, person_uid="person", type="phone"))
+    session.commit()
+
+    async def state(home: bool, ip: str):
+        await runner.presence_tick()
+        session.expire_all()
+        assert session.exec(select(Person)).one().home is home
+        tracked = session.exec(select(Device)).one()
+        assert tracked.online is home
+        assert tracked.current_ip == ip and not tracked.revoked
+
+    try:
+        await state(True, GUEST_IP)
+        now += timedelta(seconds=30)
+        rows.clear()
+        await state(True, GUEST_IP)
+        now += timedelta(seconds=10)
+        new_ip = "10.0.20.51"
+        rows.append({"macAddress": GUEST_MAC, "ipAddress": new_ip})
+        await state(True, new_ip)
+        rows[:] = [{"macAddress": "aa:bb:cc:00:00:02", "ipAddress": new_ip}]
+        now += timedelta(seconds=60)
+        failing = True
+        with pytest.raises(UniFiError, match="HTTP 503"):
+            await runner.presence_tick()
+        session.expire_all()
+        assert session.exec(select(Person)).one().home
+        failing = False
+        await state(False, new_ip)
+        assert [event.type for event in session.exec(select(Event))] == [
+            "device_online",
+            "person_home",
+            "device_offline",
+            "person_away",
+        ]
+    finally:
+        await services.aclose()
+
+
+async def test_pagination_safety_bound_rejects_partial_snapshot():
+    def handle(request):
+        return page([{}], offset=int(request.url.params["offset"]), total=101)
+
+    api = client(handle)
+    try:
+        with pytest.raises(UniFiError, match="did not finish"):
+            await api.connected_clients()
+    finally:
+        await api.aclose()
