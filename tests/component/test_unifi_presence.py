@@ -20,14 +20,26 @@ async def test_unifi_presence_journey(settings, opn, dav, monkeypatch):
     settings.unifi_presence_enabled = True
     settings.unifi_api_url = "https://unifi.test:8443/integration/v1"
     settings.unifi_api_key = SecretStr("local-test-key")
-    settings.unifi_site_id = UUID("2e35e4d7-d1ff-48a2-828d-3bc251832d0f")
+    site = UUID("2e35e4d7-d1ff-48a2-828d-3bc251832d0f")
+    discovery_requests = []
     settings.unifi_guest_networks = "10.0.20.0/24"
     settings.away_grace_seconds = 60
     clients = [{"macAddress": GUEST_MAC, "ipAddress": GUEST_IP}]
 
     def unifi(request):
-        assert request.url.path == f"/integration/v1/sites/{settings.unifi_site_id}/clients"
         assert request.headers["X-API-Key"] == "local-test-key"
+        if request.url.path == "/integration/v1/sites":
+            discovery_requests.append(request)
+            return httpx.Response(
+                200,
+                json={
+                    "offset": 0,
+                    "count": 1,
+                    "totalCount": 1,
+                    "data": [{"id": str(site), "name": "Default"}],
+                },
+            )
+        assert request.url.path == f"/integration/v1/sites/{site}/clients"
         return httpx.Response(200, json={"offset": 0, "count": len(clients), "totalCount": len(clients), "data": clients})
 
     services = build_services(
@@ -73,5 +85,6 @@ async def test_unifi_presence_journey(settings, opn, dav, monkeypatch):
             snapshot = ha.get("/api/snapshot").json()
             assert snapshot["status"]["guests_home"] == 1
             assert snapshot["people"][0]["devices"][0]["current_ip"] == new_ip
+            assert len(discovery_requests) == 1
     finally:
         await services.aclose()
