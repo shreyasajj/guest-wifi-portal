@@ -52,6 +52,7 @@ def build_services(st: Settings, *, opn_transport=None, carddav_transport=None, 
             st.unifi_api_key.get_secret_value(),
             st.unifi_site_id,
             st.unifi_guest_networks,
+            verify_tls=st.unifi_verify_tls,
             ca_file=st.unifi_ca_file,
             transport=unifi_transport,
         )

@@ -306,3 +306,32 @@ async def test_disabled_unifi_does_not_discover_sites(settings, opn, dav, sessio
         await WorkerRunner(services).presence_tick()
     finally:
         await services.aclose()
+
+
+@pytest.mark.parametrize(("setting", "expected"), [(None, True), ("false", False)])
+async def test_unifi_tls_verification_is_opt_in_to_disable(settings, monkeypatch, setting, expected):
+    from unittest.mock import Mock
+
+    if setting is None:
+        monkeypatch.delenv("UNIFI_VERIFY_TLS", raising=False)
+    else:
+        monkeypatch.setenv("UNIFI_VERIFY_TLS", setting)
+    settings = type(settings)(
+        _env_file=None,
+        unifi_presence_enabled=True,
+        unifi_api_url=BASE,
+        unifi_api_key="test-key",
+        unifi_site_id=SITE,
+        unifi_guest_networks="10.0.20.0/24",
+        unifi_ca_file="" if expected else "/nonexistent/unifi-ca.pem",
+    )
+    constructor = Mock(wraps=httpx.AsyncClient)
+    monkeypatch.setattr("app.unifi.httpx.AsyncClient", constructor)
+
+    services = build_services(settings)
+    try:
+        unifi_client, *_ = constructor.call_args_list
+        assert unifi_client.kwargs["headers"]["X-API-Key"] == "test-key"
+        assert unifi_client.kwargs["verify"] is expected
+    finally:
+        await services.aclose()
