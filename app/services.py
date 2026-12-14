@@ -14,6 +14,7 @@ from .opnsense import AccessController, OPNsenseClient
 from .passkeys import PasskeyService
 from .protected import ProtectedAppService
 from .ratelimit import LimitPolicy, LoginLimiter
+from .unifi import UniFiPresenceClient
 
 log = logging.getLogger(__name__)
 
@@ -31,17 +32,32 @@ class Services:
     neighbors: NeighborResolver
     passkeys: PasskeyService
     protected: ProtectedAppService
+    unifi: UniFiPresenceClient | None = None
 
     async def aclose(self) -> None:
         await self.opn.aclose()
         if self.access.blocked_client:
             await self.access.blocked_client.aclose()
         await self.carddav.aclose()
+        if self.unifi is not None:
+            await self.unifi.aclose()
 
 
-def build_services(st: Settings, *, opn_transport=None, carddav_transport=None) -> Services:
+def build_services(st: Settings, *, opn_transport=None, carddav_transport=None, unifi_transport=None) -> Services:
     if st.opnsense_blocked_alias_name and st.opnsense_blocked_alias_name == st.opnsense_alias_name:
         raise ValueError("The blocked MAC alias must differ from the authorized MAC alias")
+    unifi = (
+        UniFiPresenceClient(
+            st.unifi_api_url,
+            st.unifi_api_key.get_secret_value(),
+            st.unifi_site_id,
+            st.unifi_guest_networks,
+            ca_file=st.unifi_ca_file,
+            transport=unifi_transport,
+        )
+        if st.unifi_presence_enabled
+        else None
+    )
     opn = OPNsenseClient(
         st.opnsense_url,
         st.opnsense_key,
@@ -111,4 +127,5 @@ def build_services(st: Settings, *, opn_transport=None, carddav_transport=None) 
         neighbors=NeighborResolver(opn, st.guest_interface_list, st.forward_auth_neighbor_cache_seconds),
         passkeys=passkeys,
         protected=protected,
+        unifi=unifi,
     )

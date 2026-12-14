@@ -732,7 +732,7 @@ Changes to `docker-compose.yml` itself aren't picked up by the timer. After edit
 
 | Worker | Interval | What it does |
 |---|---|---|
-| Presence | `PRESENCE_POLL_SECONDS` (30 s) | ARP on the guest interface plus recently renewed DHCP leases. A device is online immediately and offline after `AWAY_GRACE_SECONDS` (5 min). A person is home while their phone is online. |
+| Presence | `PRESENCE_POLL_SECONDS` (30 s) | ARP on the guest interface plus recently renewed DHCP leases, or the local UniFi client list when enabled. A device is online immediately and offline after `AWAY_GRACE_SECONDS` (5 min). A person is home while their phone is online. |
 | Reconciler | `RECONCILE_SECONDS` (60 s) | Deletes registered devices whose MAC you removed from OPNsense (see below), removes revoked ones, disconnects sessions of revoked devices, lists unknown MACs/sessions as **Unidentified**, and syncs the blocked-MAC alias both ways (see [Internet blocking](#internet-blocking-when-guests-have-internet-before-sign-in)). |
 | Approval expiry | 5 s | Marks pending requests past `expires_at` as expired. The guest sees "Couldn't connect, try again later." |
 | Housekeeping | 1 h | Prunes old events. If `MAC_EXPIRY_DAYS` is above 0, also revokes devices not seen for that many days (off by default). |
@@ -778,10 +778,49 @@ On the first run after an upgrade there is no earlier write to compare with: MAC
 
 MAC aliases are resolved through neighbor tables, and existing states matter when changing rules; see the [OPNsense alias documentation](https://docs.opnsense.org/manual/aliases.html) and the [documented diagnostics API](https://docs.opnsense.org/development/api/core/diagnostics.html). This is a block on known device MACs. A device on an internet-before-sign-in network cannot be associated with a person until it identifies itself; use an enforced captive portal if every unknown/new MAC must be denied internet until sign-in. Blocked devices can still appear in OPNsense ARP/DHCP discovery while connected to Wi-Fi; they are removed from the authorized lists and active captive portal sessions.
 
-**ARP caveat:** FreeBSD keeps ARP entries for up to 20 minutes, so a phone that just left can still look present for a while. The grace period hides short sleeps but not that. If you need tighter presence, the **UniFi controller's client list** is the most accurate source: APs report association and disassociation within seconds. Options:
+**ARP caveat:** A cached ARP entry can keep a departed phone marked home. To use the
+controller’s connected-client list for presence, enable UniFi below.
 
-- Use Home Assistant's UniFi Network integration for the phone's `device_tracker`, and combine it with this integration's person tracker in an HA **Person**.
-- Or poll `GET /proxy/network/api/s/default/stat/sta` (UniFi OS) from a small script and treat "associated to the guest SSID" as present. It drops into `collect_sightings()` in `app/workers.py` as another signal.
+### UniFi client presence (optional)
+
+The portal can use your self-hosted UniFi Network controller to decide whether a guest
+device is still connected. It reads the connected-client list for one UniFi site on
+each existing presence tick. The registered MAC identifies the device, and its current
+UniFi IP must be on a configured guest subnet. A changed guest IP follows the same
+device. Another client that acquires its old IP cannot mark it home.
+
+1. Open **UniFi Network → Integrations**, generate a local API key, and copy the local
+   v1 API base URL shown in the documentation for your installation. The portal uses
+   `GET <base>/sites/<site-id>/clients`. The site UUID is the `id` returned by
+   `GET <base>/sites` for the site with the guest APs.
+2. Set the following in the portal’s `.env`, substituting your controller values.
+
+   ```dotenv
+   UNIFI_PRESENCE_ENABLED=true
+   UNIFI_API_URL=https://unifi.example.lan:8443/integration/v1
+   UNIFI_API_KEY=<local-api-key>
+   UNIFI_SITE_ID=<site-uuid>
+   UNIFI_GUEST_NETWORKS=10.0.20.0/24
+   AWAY_GRACE_SECONDS=300
+   ```
+
+   The example uses the standalone application URL. A UniFi OS deployment may use
+   `/proxy/network/integration/v1` instead. Use the base shown by your controller.
+   With a private CA, mount its PEM bundle into the portal container and set
+   `UNIFI_CA_FILE` to that container path. TLS verification stays enabled.
+3. Recreate the portal with `docker compose up -d --force-recreate portal`.
+   Test by turning a registered guest phone’s Wi-Fi off, then on again, and watch its
+   online status in the portal.
+
+When enabled, UniFi replaces ARP and DHCP **for presence only**. OPNsense still handles
+guest access and IP-to-MAC lookup for login. A device missing from a successful UniFi
+snapshot goes offline once `AWAY_GRACE_SECONDS` have elapsed since the last sighting.
+It drops out of the online guest count but stays registered and keeps its network
+authorization. Reconnecting within the grace period leaves it online. A failed controller
+request leaves the last known presence unchanged until a successful poll. UniFi’s own
+client reporting delay and `PRESENCE_POLL_SECONDS` also affect when the status changes.
+
+[UniFi local API setup](https://help.ui.com/hc/en-us/articles/30076656117655-Getting-Started-with-the-Official-UniFi-API) · [List connected clients](https://developer.ui.com/network/v10.6.102/getconnectedclientoverviewpage)
 
 ---
 
