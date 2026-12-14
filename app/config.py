@@ -141,7 +141,7 @@ class Settings(BaseSettings):
     unifi_presence_enabled: bool = False
     unifi_api_url: str = ""
     unifi_api_key: SecretStr = SecretStr("")
-    unifi_site_id: UUID | None = None
+    unifi_site_id: UUID | None = None  # discover automatically when the controller has one site
     unifi_guest_networks: str = ""
     unifi_ca_file: str = ""
 
@@ -176,7 +176,7 @@ class Settings(BaseSettings):
     @field_validator("unifi_site_id", mode="before")
     @classmethod
     def empty_unifi_site_id(cls, value):
-        return None if value == "" else value
+        return None if isinstance(value, str) and not value.strip() else value
 
     @property
     def trusted_proxy_networks(self):

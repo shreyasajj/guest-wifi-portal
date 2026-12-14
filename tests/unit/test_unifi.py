@@ -21,8 +21,8 @@ def page(data, offset=0, total=0):
     return httpx.Response(200, json={"offset": offset, "count": len(data), "totalCount": total, "data": data})
 
 
-def client(handler, **options):
-    return UniFiPresenceClient(BASE, "test-key", SITE, "10.0.20.0/24", transport=httpx.MockTransport(handler), **options)
+def client(handler, *, site_id=SITE, base=BASE, **options):
+    return UniFiPresenceClient(base, "test-key", site_id, "10.0.20.0/24", transport=httpx.MockTransport(handler), **options)
 
 
 async def test_connected_clients_pagination_and_guest_subnets():
@@ -52,10 +52,10 @@ def test_invalid_api_url(url):
         UniFiPresenceClient(url, "test-key", SITE, "10.0.20.0/24")
 
 
-@pytest.mark.parametrize("key, site, networks", [("", SITE, "10.0.20.0/24"), ("key", None, "10.0.20.0/24"), ("key", SITE, "")])
-def test_requires_key_site_and_guest_networks(key, site, networks):
+@pytest.mark.parametrize("key, networks", [("", "10.0.20.0/24"), ("key", "")])
+def test_requires_key_and_guest_networks(key, networks):
     with pytest.raises(ValueError, match="UNIFI_API_KEY"):
-        UniFiPresenceClient(BASE, key, site, networks)
+        UniFiPresenceClient(BASE, key, SITE, networks)
 
 
 @pytest.mark.parametrize(
@@ -102,8 +102,11 @@ async def test_transport_failure_and_custom_ca(monkeypatch):
 
 
 def test_blank_site_id_from_env(settings, monkeypatch):
-    monkeypatch.setenv("UNIFI_SITE_ID", "")
+    monkeypatch.delenv("UNIFI_SITE_ID", raising=False)
     assert type(settings)(_env_file=None).unifi_site_id is None
+    for value in ("", " "):
+        monkeypatch.setenv("UNIFI_SITE_ID", value)
+        assert type(settings)(_env_file=None).unifi_site_id is None
     monkeypatch.setenv("UNIFI_SITE_ID", str(SITE))
     assert type(settings)(_env_file=None).unifi_site_id == SITE
 
@@ -176,3 +179,130 @@ async def test_pagination_safety_bound_rejects_partial_snapshot():
             await api.connected_clients()
     finally:
         await api.aclose()
+
+
+@pytest.mark.parametrize("base", [BASE, "https://unifi.test/proxy/network/integration/v1"])
+@pytest.mark.parametrize("explicit", [False, True])
+async def test_single_site_discovery_is_cached_and_explicit_site_bypasses_it(base, explicit):
+    paths = []
+    prefix = httpx.URL(base).path
+
+    def handle(request):
+        paths.append(request.url.path)
+        assert request.headers["X-API-Key"] == "test-key"
+        if request.url.path == f"{prefix}/sites":
+            return page([{"id": str(SITE), "name": "Default"}], total=1)
+        assert request.url.path == f"{prefix}/sites/{SITE}/clients"
+        return page([{"macAddress": GUEST_MAC, "ipAddress": GUEST_IP}], total=1)
+
+    api = client(handle, site_id=SITE if explicit else None, base=base)
+    try:
+        for _ in range(2):
+            assert await api.connected_clients() == {GUEST_MAC: GUEST_IP}
+        assert paths == ([] if explicit else [f"{prefix}/sites"]) + [f"{prefix}/sites/{SITE}/clients"] * 2
+    finally:
+        await api.aclose()
+
+
+@pytest.mark.parametrize("count", [0, 2])
+async def test_ambiguous_or_empty_sites_log_how_to_fix_it(count, caplog):
+    names = ["Default", "Guest site"]
+    ids = [str(SITE), str(UUID(int=2))]
+    requests = []
+
+    def handle(request):
+        assert request.url.path == "/integration/v1/sites"
+        offset = int(request.url.params["offset"])
+        requests.append(offset)
+        rows = [{"id": ids[offset], "name": names[offset]}] if count else []
+        return page(rows, offset=offset, total=count)
+
+    api = client(handle, site_id=None)
+    try:
+        with pytest.raises(UniFiError, match="UNIFI_SITE_ID" if count else "returned no sites"):
+            await api.connected_clients()
+        if count:
+            assert requests == [0, 1]
+            assert all(f"{name!r} ({site_id})" in caplog.text for name, site_id in zip(names, ids, strict=True))
+        else:
+            assert requests == [0]
+            assert "Check that UNIFI_API_URL points to the right controller" in caplog.text
+        assert "test-key" not in caplog.text
+    finally:
+        await api.aclose()
+
+
+@pytest.mark.parametrize("status", [200, 401, 403])
+async def test_invalid_discovery_or_denied_key_does_not_log_response(status, caplog):
+    def handle(request):
+        assert request.url.path == "/integration/v1/sites"
+        return httpx.Response(
+            status,
+            json={
+                "offset": 0,
+                "count": 1,
+                "totalCount": 1,
+                "data": [{"id": "test-key", "name": "Invalid UUID"}],
+            },
+        )
+
+    api = client(handle, site_id=None)
+    try:
+        with pytest.raises(UniFiError, match="Could not read" if status == 200 else f"HTTP {status}") as error:
+            await api.connected_clients()
+        assert "test-key" not in str(error.value) + caplog.text
+    finally:
+        await api.aclose()
+
+
+async def test_discovery_retries_after_connection_failure():
+    requests = []
+
+    def handle(request):
+        requests.append(request.url.path)
+        if len(requests) == 1:
+            raise httpx.ConnectTimeout("private transport details", request=request)
+        if request.url.path == "/integration/v1/sites":
+            return page([{"id": str(SITE), "name": "Default"}], total=1)
+        return page([])
+
+    api = client(handle, site_id=None)
+    try:
+        with pytest.raises(UniFiError, match="Could not read the UniFi site discovery API"):
+            await api.connected_clients()
+        assert await api.connected_clients() == {}
+        assert await api.connected_clients() == {}
+        assert requests == ["/integration/v1/sites"] * 2 + [f"/integration/v1/sites/{SITE}/clients"] * 2
+    finally:
+        await api.aclose()
+
+
+async def test_site_list_changing_during_pagination_does_not_select_a_site():
+    def handle(request):
+        if request.url.params["offset"] == "0":
+            return page([{"id": str(SITE), "name": "Default"}], total=2)
+        return page([], offset=1, total=1)
+
+    api = client(handle, site_id=None)
+    try:
+        with pytest.raises(UniFiError, match="site discovery pagination was inconsistent"):
+            await api.connected_clients()
+    finally:
+        await api.aclose()
+
+
+async def test_disabled_unifi_does_not_discover_sites(settings, opn, dav, session):
+    def unexpected(_request):
+        pytest.fail("UniFi was contacted with presence disabled")
+
+    services = build_services(
+        settings,
+        opn_transport=opn.transport(),
+        carddav_transport=dav.transport(),
+        unifi_transport=httpx.MockTransport(unexpected),
+    )
+    try:
+        assert services.unifi is None
+        await WorkerRunner(services).presence_tick()
+    finally:
+        await services.aclose()

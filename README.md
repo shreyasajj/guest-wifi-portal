@@ -790,16 +790,13 @@ UniFi IP must be on a configured guest subnet. A changed guest IP follows the sa
 device. Another client that acquires its old IP cannot mark it home.
 
 1. Open **UniFi Network → Integrations**, generate a local API key, and copy the local
-   v1 API base URL shown in the documentation for your installation. The portal uses
-   `GET <base>/sites/<site-id>/clients`. The site UUID is the `id` returned by
-   `GET <base>/sites` for the site with the guest APs.
+   v1 API base URL shown in the documentation for your installation.
 2. Set the following in the portal’s `.env`, substituting your controller values.
 
    ```dotenv
    UNIFI_PRESENCE_ENABLED=true
    UNIFI_API_URL=https://unifi.example.lan:8443/integration/v1
    UNIFI_API_KEY=<local-api-key>
-   UNIFI_SITE_ID=<site-uuid>
    UNIFI_GUEST_NETWORKS=10.0.20.0/24
    AWAY_GRACE_SECONDS=300
    ```
@@ -812,6 +809,12 @@ device. Another client that acquires its old IP cannot mark it home.
    Test by turning a registered guest phone’s Wi-Fi off, then on again, and watch its
    online status in the portal.
 
+The portal discovers a single site with `GET <base>/sites` on the first presence poll
+and keeps its UUID in memory until restart. If your controller has multiple sites,
+check the portal logs or the **Errors** page for the site names and UUIDs. Set
+`UNIFI_SITE_ID` to the site that manages your guest APs, then recreate the container.
+An explicit UUID skips discovery. Failed discovery is retried on subsequent polls.
+
 When enabled, UniFi replaces ARP and DHCP **for presence only**. OPNsense still handles
 guest access and IP-to-MAC lookup for login. A device missing from a successful UniFi
 snapshot goes offline once `AWAY_GRACE_SECONDS` have elapsed since the last sighting.
@@ -820,7 +823,7 @@ authorization. Reconnecting within the grace period leaves it online. A failed c
 request leaves the last known presence unchanged until a successful poll. UniFi’s own
 client reporting delay and `PRESENCE_POLL_SECONDS` also affect when the status changes.
 
-[UniFi local API setup](https://help.ui.com/hc/en-us/articles/30076656117655-Getting-Started-with-the-Official-UniFi-API) · [List connected clients](https://developer.ui.com/network/v10.6.102/getconnectedclientoverviewpage)
+[UniFi local API setup](https://help.ui.com/hc/en-us/articles/30076656117655-Getting-Started-with-the-Official-UniFi-API) · [List local sites](https://developer.ui.com/network/v10.6.102/getsiteoverviewpage) · [List connected clients](https://developer.ui.com/network/v10.6.102/getconnectedclientoverviewpage)
 
 ---
 
