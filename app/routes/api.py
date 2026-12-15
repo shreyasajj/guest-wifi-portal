@@ -123,14 +123,16 @@ def passkeys(request: Request, status: PasskeyStatus = PasskeyStatus.pending, se
 @router.get("/snapshot")
 def snapshot(request: Request, session: Session = Depends(get_session)):
     """Everything Home Assistant needs in one call (used by the polling fallback)."""
+    svc = _svc(request)
     return {
+        "arrival_minimum_away_seconds": svc.settings.arrival_minimum_away_seconds,
         "status": status_view(session),
         "people": people_view(session, include_blocked=False),
         "devices": devices_view(session, include_revoked=False),
         "unidentified": unidentified_view(session),
         "approvals": approvals_view(session, "pending"),
-        "passkeys": {"pending": passkeys_view(session, _svc(request).passkeys, "pending")},
-        "auto_approve": _svc(request).approvals.auto_approve_state(session),
+        "passkeys": {"pending": passkeys_view(session, svc.passkeys, "pending")},
+        "auto_approve": svc.approvals.auto_approve_state(session),
     }
 
 

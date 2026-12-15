@@ -8,7 +8,7 @@ from typing import Literal
 from urllib.parse import urlsplit
 from uuid import UUID
 
-from pydantic import SecretStr, field_validator
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -138,6 +138,7 @@ class Settings(BaseSettings):
     workers_enabled: bool = True
     presence_poll_seconds: int = 30
     away_grace_seconds: int = 300
+    arrival_minimum_away_seconds: int | None = Field(default=None, ge=0, le=86400)
     unifi_presence_enabled: bool = False
     unifi_api_url: str = ""
     unifi_api_key: SecretStr = SecretStr("")

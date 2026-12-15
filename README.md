@@ -781,6 +781,22 @@ MAC aliases are resolved through neighbor tables, and existing states matter whe
 **ARP caveat:** A cached ARP entry can keep a departed phone marked home. To use the
 controller’s connected-client list for presence, enable UniFi below.
 
+### Home Assistant arrival timing
+
+To manage arrival timing from the portal, set `ARRIVAL_MINIMUM_AWAY_SECONDS` in its
+`.env` and recreate the container. The portal sends this optional setting in its
+existing Home Assistant snapshot. A Home Assistant integration that supports the
+field uses it in place of its own **Minimum continuous away duration** option.
+If the portal setting is omitted, the integration keeps its local option (300 seconds
+by default).
+
+`AWAY_GRACE_SECONDS` controls when the portal reports a device away.
+`ARRIVAL_MINIMUM_AWAY_SECONDS` controls how long the Home Assistant integration must
+observe the guest away before a verified return creates a new arrival. For a quick
+test, set the former to `0` and the latter to `10`, wait for the guest tracker to
+show away, then leave it away for at least 10 seconds before reconnecting. Restore
+your ordinary settings afterward. The portal accepts 0 to 86,400 seconds.
+
 ### UniFi client presence (optional)
 
 The portal can use your self-hosted UniFi Network controller to decide whether a guest
