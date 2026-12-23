@@ -1,7 +1,7 @@
-fastapi==0.166.0
+fastapi==0.168.1
 starlette==1.10.0
-uvicorn[standard]==0.56.0
-sqlmodel==0.0.50
+uvicorn[standard]==0.58.0
+sqlmodel==0.0.51
 SQLAlchemy==2.1.10
 pydantic==2.14.4
 pydantic-settings==2.16.4
@@ -12,7 +12,7 @@ Jinja2==3.1.6
 python-multipart==0.0.34
 itsdangerous==2.2.0
 argon2-cffi==25.1.0
-Authlib==1.9.11
+Authlib==1.9.12
 webauthn==3.0.1
 # Indirect dependencies of webauthn, pinned to the versions in requirements-test.txt so the image runs
 # exactly what the tests ran (tests/unit/test_requirements.py checks that none is left unpinned).
